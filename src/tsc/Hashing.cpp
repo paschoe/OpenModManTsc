@@ -3,12 +3,12 @@
 #include "xxhash/xxhash.h"
 
 #include <algorithm>
-#include <array>
 #include <fstream>
 #include <iomanip>
 #include <memory>
 #include <sstream>
 #include <tuple>
+#include <vector>
 
 namespace tsc
 {
@@ -48,7 +48,7 @@ std::string hashFile(const fs::path& path)
   if(!state || XXH3_64bits_reset(state.get()) == XXH_ERROR) {
     throw Error("Cannot initialize hash state");
   }
-  std::array<char, 1024 * 1024> buffer{};
+  std::vector<char> buffer(1024 * 1024);
   while(input) {
     input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
     const std::streamsize count = input.gcount();
