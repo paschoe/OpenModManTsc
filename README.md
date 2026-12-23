@@ -1,5 +1,21 @@
 # Open Mod Manager
 
+## OpenModManTsc portable MVP
+
+This fork is adding a native C++17 core and CLI for Train Simulator Classic on Windows and Linux. The existing Win32 application remains unchanged as the legacy reference implementation.
+
+The first vertical increment covers modkit creation from before/after snapshots, hash-deduplicated storage, route and scenario profiles, dependency checks, per-file conflict overrides, delta activation, original-file backups, and journal recovery. It is not yet the complete specification: GUI, SteamCMD, automatic updates, cross-process locking, ZIP import/export, and productive use with a real game installation are later increments.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+See [docs/mvp.md](docs/mvp.md) for the implemented scope, limitations, and CLI example.
+
+## Legacy Open Mod Manager
+
 Open source and generic Mod ("Modifications") manager.
 
 ## Version: 1.3

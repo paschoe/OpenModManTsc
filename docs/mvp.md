@@ -1,0 +1,63 @@
+# OpenModManTsc MVP increment
+
+This increment adds a portable C++17 core and CLI next to the unchanged Win32 legacy application. It is a vertical slice, not the complete specification.
+
+## Implemented
+
+- Recursive before/after snapshots with XXH3-64 file hashes (change detection, not a cryptographic signature).
+- Added, modified, and deleted file detection with normalized relative paths.
+- Immutable, hash-verified XML modkit manifests.
+- Content-addressed blob storage with deduplication.
+- Route and scenario profiles with pinned modkit versions and hashes.
+- Declared dependency ranges, missing dependency checks, and cycle detection.
+- Deterministic load ordering using dependencies and `assets -> route -> rollingstock -> scenario`.
+- Per-file overrides for conflicting content hashes.
+- Final-state delta activation without an intermediate route restoration.
+- Hash-verified backups of pre-existing files and restoration when a profile no longer needs them.
+- Write-ahead journal operations with prepared, applied, and rolled-back states plus a recovery command.
+- Detection of external changes to managed files before writing; uncertain recovery states stop for a manual decision.
+
+## Deliberately not included in this increment
+
+- Graphical user interface.
+- Read-only structure discovery, installation scanning, and storage of mapping rules.
+- Granular per-file inclusion/exclusion in the creation review list.
+- Clean baseline manifest creation and validation.
+- SteamCMD download or activation.
+- Automatic dependency resolution or automatic updates.
+- Modkit update migration assistant.
+- Process detection for a running game.
+- Cross-process lockfiles, heartbeat handling, and hash revalidation during long operations.
+- Running-game detection and automatic stale-lock cleanup.
+- Durable fsync handling for power-loss guarantees and temporary-file cleanup after a crash.
+- Non-ASCII relative mod paths and Unicode case folding.
+- ZIP import/export.
+- Garbage collection of unreferenced store blobs, including retired original-backup blobs.
+- A measurable performance benchmark on multi-GB mods.
+- Productive use with a real Train Simulator installation.
+
+The legacy Code::Blocks/Win32 project is not built by the new CMake build.
+
+## Build and test
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+```
+
+## CLI example
+
+```sh
+openmodman-tsc init --library ./library --game /path/to/TrainSimulator
+openmodman-tsc diff --before ./mock-before --after ./mock-after
+openmodman-tsc modkit-create --library ./library --id route-a --name "Route A" --version 1.0.0 --category route --before ./mock-before --after ./mock-after --accept
+openmodman-tsc profile-create --library ./library --id route-a-profile --name "Route A" --kind route
+openmodman-tsc profile-add --library ./library --profile route-a-profile --modkit route-a --version 1.0.0
+openmodman-tsc activate --library ./library --profile route-a-profile
+openmodman-tsc status --library ./library
+```
+
+`modkit-create` requires `--accept` for added or modified files and the separate `--accept-deletions` flag when the diff contains deletions. Use `diff` first to review the changes. In case of a content conflict, `activate` stops before writing. After reviewing the candidates, set an explicit winner with `profile-override` and activate again.
+
+All mod file paths inside manifests are relative. The absolute game path is stored as UTF-8 only in the local `installation.xml`; the library location is represented by that file's parent directory. Symbolic links in snapshots and activation paths are rejected in this increment. Relative mod paths currently use a conservative portable ASCII subset: parent components, absolute paths, control or reserved Windows characters, trailing spaces/dots, and Windows device names are rejected. Modkit and profile IDs as well as modkit versions and dependency bounds use lowercase ASCII letters, digits, `-`, `_`, and `.` and must also be portable path components. These rules avoid silent case or path interpretation differences between Windows and Linux; Unicode path support is a later increment.

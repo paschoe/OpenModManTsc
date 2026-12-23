@@ -1,0 +1,103 @@
+#include "tsc/Util.h"
+
+#include "tsc/Hashing.h"
+
+#include <atomic>
+#include <chrono>
+#include <cctype>
+#include <functional>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+namespace tsc
+{
+namespace
+{
+std::atomic<unsigned long long> counter{0};
+}
+
+fs::path temporaryPath(const fs::path& target)
+{
+  const auto ticks = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+  const auto sequence = counter.fetch_add(1);
+  const auto targetHash = std::hash<std::string>{}(target.u8string());
+  return target.parent_path() / (".omtsc-" + std::to_string(targetHash) + "-" +
+    std::to_string(ticks) + "-" + std::to_string(sequence) + ".tmp");
+}
+
+void replaceFile(const fs::path& source, const fs::path& target)
+{
+  if(!target.parent_path().empty()) {
+    fs::create_directories(target.parent_path());
+  }
+#ifdef _WIN32
+  if(!MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    throw Error("Cannot replace file: " + target.string());
+  }
+#else
+  fs::rename(source, target);
+#endif
+}
+
+void copyFileVerified(const fs::path& source, const fs::path& target,
+  const std::string& expectedHash)
+{
+  if(!fs::is_regular_file(source)) {
+    throw Error("File not found: " + source.string());
+  }
+  if(!target.parent_path().empty()) {
+    fs::create_directories(target.parent_path());
+  }
+  const fs::path temporary = temporaryPath(target);
+  try {
+    fs::copy_file(source, temporary, fs::copy_options::overwrite_existing);
+    if(!expectedHash.empty() && hashFile(temporary) != expectedHash) {
+      throw Error("Hash mismatch while copying: " + source.string());
+    }
+    replaceFile(temporary, target);
+  }
+  catch(...) {
+    removeIfExists(temporary);
+    throw;
+  }
+}
+
+void removeIfExists(const fs::path& path)
+{
+  std::error_code error;
+  fs::remove(path, error);
+  if(error) {
+    throw Error("Cannot remove " + path.string() + ": " + error.message());
+  }
+}
+
+bool validHash(const std::string& hash)
+{
+  if(hash.size() != 16) {
+    return false;
+  }
+  for(const unsigned char value : hash) {
+    if(!std::isxdigit(value)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+fs::path checkedTargetPath(const fs::path& root, const std::string& relativePath)
+{
+  const std::string normalized = normalizePath(fs::u8path(relativePath));
+  fs::path current = root;
+  fs::path relative = fs::u8path(normalized);
+  for(const auto& component : relative) {
+    current /= component;
+    const fs::file_status status = fs::symlink_status(current);
+    if(fs::exists(status) && fs::is_symlink(status)) {
+      throw Error("Symbolic links are not allowed in activation paths: " + current.string());
+    }
+  }
+  return current;
+}
+}
