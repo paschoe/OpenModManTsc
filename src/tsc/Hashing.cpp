@@ -42,7 +42,7 @@ std::string hashFile(const fs::path& path)
 {
   std::ifstream input(path, std::ios::binary);
   if(!input) {
-    throw Error("Cannot open file for hashing: " + path.string());
+    throw Error("Cannot open file for hashing: " + path.u8string());
   }
   std::unique_ptr<XXH3_state_t, StateDeleter> state(XXH3_createState());
   if(!state || XXH3_64bits_reset(state.get()) == XXH_ERROR) {
@@ -53,11 +53,11 @@ std::string hashFile(const fs::path& path)
     input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
     const std::streamsize count = input.gcount();
     if(count > 0 && XXH3_64bits_update(state.get(), buffer.data(), static_cast<std::size_t>(count)) == XXH_ERROR) {
-      throw Error("Cannot update hash for: " + path.string());
+      throw Error("Cannot update hash for: " + path.u8string());
     }
   }
   if(!input.eof()) {
-    throw Error("Cannot read file for hashing: " + path.string());
+    throw Error("Cannot read file for hashing: " + path.u8string());
   }
   return digestString(XXH3_64bits_digest(state.get()));
 }
@@ -85,7 +85,7 @@ std::string computeModkitHash(const Modkit& modkit)
     return pathKey(left.path) < pathKey(right.path);
   });
   for(const FileEntry& file : files) {
-    appendField(canonical, normalizePath(fs::path(file.path)));
+    appendField(canonical, normalizePath(fs::u8path(file.path)));
     appendField(canonical, file.hash);
     appendField(canonical, std::to_string(file.size));
   }
@@ -94,7 +94,7 @@ std::string computeModkitHash(const Modkit& modkit)
     return pathKey(left) < pathKey(right);
   });
   for(const std::string& path : deletions) {
-    appendField(canonical, normalizePath(fs::path(path)));
+    appendField(canonical, normalizePath(fs::u8path(path)));
   }
   std::vector<Dependency> dependencies = modkit.dependencies;
   std::sort(dependencies.begin(), dependencies.end(), [](const Dependency& left, const Dependency& right) {

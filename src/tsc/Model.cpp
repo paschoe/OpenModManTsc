@@ -1,5 +1,7 @@
 #include "tsc/Model.h"
 
+#include "tsc/UnicodeCaseFold.h"
+
 #include <algorithm>
 #include <cctype>
 #include <sstream>
@@ -11,9 +13,94 @@ namespace
 std::string lowerAscii(std::string value)
 {
   std::transform(value.begin(), value.end(), value.begin(), [](unsigned char character) {
-    return static_cast<char>(std::tolower(character));
+    if(character >= 'A' && character <= 'Z') {
+      return static_cast<char>(character + ('a' - 'A'));
+    }
+    return static_cast<char>(character);
   });
   return value;
+}
+
+std::vector<char32_t> decodeUtf8(const std::string& value)
+{
+  std::vector<char32_t> result;
+  for(std::size_t index = 0; index < value.size();) {
+    const unsigned char first = static_cast<unsigned char>(value[index]);
+    char32_t codepoint = 0;
+    std::size_t length = 0;
+    if(first <= 0x7f) {
+      codepoint = first;
+      length = 1;
+    }
+    else if(first >= 0xc2 && first <= 0xdf) {
+      codepoint = first & 0x1f;
+      length = 2;
+    }
+    else if(first >= 0xe0 && first <= 0xef) {
+      codepoint = first & 0x0f;
+      length = 3;
+    }
+    else if(first >= 0xf0 && first <= 0xf4) {
+      codepoint = first & 0x07;
+      length = 4;
+    }
+    else {
+      throw Error("Invalid UTF-8 encoding");
+    }
+    if(index + length > value.size()) {
+      throw Error("Invalid UTF-8 encoding");
+    }
+    for(std::size_t offset = 1; offset < length; ++offset) {
+      const unsigned char next = static_cast<unsigned char>(value[index + offset]);
+      if((next & 0xc0) != 0x80) {
+        throw Error("Invalid UTF-8 encoding");
+      }
+      codepoint = (codepoint << 6) | (next & 0x3f);
+    }
+    if((length == 2 && codepoint < 0x80) || (length == 3 && codepoint < 0x800) ||
+      (length == 4 && codepoint < 0x10000) || (codepoint >= 0xd800 && codepoint <= 0xdfff) ||
+      codepoint > 0x10ffff) {
+      throw Error("Invalid UTF-8 encoding");
+    }
+    result.push_back(codepoint);
+    index += length;
+  }
+  return result;
+}
+
+void appendUtf8(std::string& target, char32_t codepoint)
+{
+  if(codepoint <= 0x7f) {
+    target.push_back(static_cast<char>(codepoint));
+  }
+  else if(codepoint <= 0x7ff) {
+    target.push_back(static_cast<char>(0xc0 | (codepoint >> 6)));
+    target.push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+  }
+  else if(codepoint <= 0xffff && (codepoint < 0xd800 || codepoint > 0xdfff)) {
+    target.push_back(static_cast<char>(0xe0 | (codepoint >> 12)));
+    target.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f)));
+    target.push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+  }
+  else if(codepoint >= 0x10000 && codepoint <= 0x10ffff) {
+    target.push_back(static_cast<char>(0xf0 | (codepoint >> 18)));
+    target.push_back(static_cast<char>(0x80 | ((codepoint >> 12) & 0x3f)));
+    target.push_back(static_cast<char>(0x80 | ((codepoint >> 6) & 0x3f)));
+    target.push_back(static_cast<char>(0x80 | (codepoint & 0x3f)));
+  }
+  else {
+    throw Error("Invalid Unicode codepoint");
+  }
+}
+
+std::string foldCase(const std::string& value)
+{
+  std::string result;
+  result.reserve(value.size());
+  for(const char32_t codepoint : decodeUtf8(value)) {
+    appendUtf8(result, detail::simpleCaseFold(codepoint));
+  }
+  return result;
 }
 
 bool isReservedWindowsName(const std::string& component)
@@ -46,6 +133,11 @@ std::vector<std::string> versionParts(const std::string& version)
 }
 }
 
+void validateUtf8(const std::string& value)
+{
+  decodeUtf8(value);
+}
+
 std::string normalizePath(const fs::path& path)
 {
   std::string value = path.generic_u8string();
@@ -53,35 +145,35 @@ std::string normalizePath(const fs::path& path)
   if(value.empty() || value.front() == '/' || (value.size() >= 2 && std::isalpha(static_cast<unsigned char>(value[0])) && value[1] == ':')) {
     throw Error("A relative file path is required: " + value);
   }
-  for(const unsigned char character : value) {
-    if(character < 0x20 || character == 0x7f || character >= 0x80 || character == ':' ||
-      character == '<' || character == '>' || character == '"' || character == '|' ||
-      character == '?' || character == '*') {
-      throw Error("Relative paths must use portable ASCII characters without reserved characters: " + value);
+  for(const char32_t codepoint : decodeUtf8(value)) {
+    if(codepoint < 0x20 || (codepoint >= 0x7f && codepoint <= 0x9f) || codepoint == ':' ||
+      codepoint == '<' || codepoint == '>' || codepoint == '"' || codepoint == '|' ||
+      codepoint == '?' || codepoint == '*') {
+      throw Error("Relative paths contain control or reserved characters: " + value);
     }
   }
   const fs::path unnormalized = fs::u8path(value);
   for(const auto& component : unnormalized) {
     const std::string part = component.generic_u8string();
     if(part == "..") {
-      throw Error("Parent path components are not allowed: " + path.string());
+      throw Error("Parent path components are not allowed: " + path.u8string());
     }
     if(part != "." && !part.empty() && (part.back() == ' ' || part.back() == '.')) {
-      throw Error("Trailing spaces and dots are not allowed in path components: " + path.string());
+      throw Error("Trailing spaces and dots are not allowed in path components: " + path.u8string());
     }
     if(isReservedWindowsName(part)) {
-      throw Error("Reserved Windows device names are not allowed: " + path.string());
+      throw Error("Reserved Windows device names are not allowed: " + path.u8string());
     }
   }
   fs::path normalized = unnormalized.lexically_normal();
   value = normalized.generic_u8string();
   if(value.empty() || value == "." || value.front() == '/') {
-    throw Error("Invalid relative file path: " + path.string());
+    throw Error("Invalid relative file path: " + path.u8string());
   }
   for(const auto& component : normalized) {
     const std::string part = component.generic_u8string();
     if(part == "..") {
-      throw Error("Parent path components are not allowed: " + path.string());
+      throw Error("Parent path components are not allowed: " + path.u8string());
     }
   }
   return value;
@@ -89,7 +181,7 @@ std::string normalizePath(const fs::path& path)
 
 std::string pathKey(const std::string& normalizedPath)
 {
-  return lowerAscii(normalizePath(fs::u8path(normalizedPath)));
+  return foldCase(normalizePath(fs::u8path(normalizedPath)));
 }
 
 Category parseCategory(const std::string& value)

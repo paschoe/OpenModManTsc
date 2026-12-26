@@ -16,7 +16,7 @@ pugi::xml_document loadDocument(const fs::path& path)
   pugi::xml_document document;
   const pugi::xml_parse_result result = document.load_file(path.c_str());
   if(!result) {
-    throw Error("Cannot parse XML " + path.string() + ": " + result.description());
+    throw Error("Cannot parse XML " + path.u8string() + ": " + result.description());
   }
   return document;
 }
@@ -29,7 +29,7 @@ void saveDocument(pugi::xml_document& document, const fs::path& path)
   const fs::path temporary = temporaryPath(path);
   if(!document.save_file(temporary.c_str(), "  ")) {
     removeIfExists(temporary);
-    throw Error("Cannot write XML: " + path.string());
+    throw Error("Cannot write XML: " + path.u8string());
   }
   try {
     replaceFile(temporary, path);

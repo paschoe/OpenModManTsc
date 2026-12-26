@@ -4,6 +4,11 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace
 {
@@ -105,9 +110,12 @@ tsc::Dependency parseDependency(const std::string& value)
 }
 }
 
-int main(int argc, char** argv)
+int run(int argc, char** argv)
 {
   try {
+    for(int index = 1; index < argc; ++index) {
+      tsc::validateUtf8(argv[index]);
+    }
     if(argc < 2) {
       printUsage();
       return 0;
@@ -120,7 +128,7 @@ int main(int argc, char** argv)
     const Arguments arguments = parseArguments(argc, argv);
     if(command == "init") {
       const tsc::Manager manager = tsc::Manager::initialize(arguments.get("library"), arguments.get("game"));
-      std::cout << "Initialized " << manager.libraryRoot().string() << " for " << manager.gameRoot().string() << "\n";
+      std::cout << "Initialized " << manager.libraryRoot().u8string() << " for " << manager.gameRoot().u8string() << "\n";
     }
     else if(command == "snapshot") {
       const tsc::Snapshot snapshot = tsc::takeSnapshot(arguments.get("source"));
@@ -208,3 +216,32 @@ int main(int argc, char** argv)
     return 1;
   }
 }
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv)
+{
+  SetConsoleOutputCP(CP_UTF8);
+  try {
+    std::vector<std::string> storage;
+    storage.reserve(argc);
+    for(int index = 0; index < argc; ++index) {
+      storage.push_back(fs::path(argv[index]).u8string());
+    }
+    std::vector<char*> arguments;
+    arguments.reserve(argc);
+    for(std::string& value : storage) {
+      arguments.push_back(value.data());
+    }
+    return run(argc, arguments.data());
+  }
+  catch(const std::exception& error) {
+    std::cerr << "error: " << error.what() << "\n";
+    return 1;
+  }
+}
+#else
+int main(int argc, char** argv)
+{
+  return run(argc, argv);
+}
+#endif

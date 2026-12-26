@@ -70,7 +70,7 @@ bool versionInRange(const std::string& version, const Dependency& dependency)
 Manager Manager::initialize(const fs::path& libraryRoot, const fs::path& gameRoot)
 {
   if(!fs::is_directory(gameRoot)) {
-    throw Error("Game root is not a directory: " + gameRoot.string());
+    throw Error("Game root is not a directory: " + gameRoot.u8string());
   }
   fs::create_directories(libraryRoot);
   const fs::path library = fs::canonical(libraryRoot);
@@ -80,7 +80,7 @@ Manager Manager::initialize(const fs::path& libraryRoot, const fs::path& gameRoo
   fs::create_directories(library / "profiles");
   const fs::path installation = library / "installation.xml";
   if(fs::exists(installation)) {
-    throw Error("Library is already initialized: " + library.string());
+    throw Error("Library is already initialized: " + library.u8string());
   }
   saveInstallation(game, installation);
   return Manager(library, game);
@@ -91,7 +91,7 @@ Manager Manager::open(const fs::path& libraryRoot)
   const fs::path library = fs::canonical(libraryRoot);
   const fs::path game = loadInstallation(library / "installation.xml");
   if(!fs::is_directory(game)) {
-    throw Error("Configured game root is not a directory: " + game.string());
+    throw Error("Configured game root is not a directory: " + game.u8string());
   }
   return Manager(library, fs::canonical(game));
 }
@@ -199,7 +199,7 @@ Modkit Manager::createModkit(const std::string& id, const std::string& name,
     modkit.files.push_back(file);
   }
   for(const std::string& deletion : diff.deletions) {
-    modkit.deletions.push_back(normalizePath(fs::path(deletion)));
+    modkit.deletions.push_back(normalizePath(fs::u8path(deletion)));
   }
   modkit.hash = computeModkitHash(modkit);
   const fs::path path = modkitPath(id, version);
@@ -293,7 +293,7 @@ Profile Manager::setOverride(const std::string& profileId, const std::string& pa
   const std::string& modkitId)
 {
   Profile profile = loadProfile(profileId);
-  const std::string normalized = normalizePath(fs::path(path));
+  const std::string normalized = normalizePath(fs::u8path(path));
   std::vector<ModkitRef> available = profile.modkits;
   if(profile.kind == ProfileKind::Scenario) {
     const Profile route = loadProfile(profile.routeProfileId);
@@ -420,11 +420,11 @@ ActivationReport Manager::activate(const std::string& profileId)
   std::map<std::string, std::vector<DesiredFile>> candidates;
   for(const EffectiveModkit& item : ordered) {
     for(const std::string& deletion : item.modkit.deletions) {
-      const std::string path = normalizePath(fs::path(deletion));
+      const std::string path = normalizePath(fs::u8path(deletion));
       candidates[pathKey(path)].push_back({path, "", item.modkit.id, true});
     }
     for(const FileEntry& file : item.modkit.files) {
-      const std::string path = normalizePath(fs::path(file.path));
+      const std::string path = normalizePath(fs::u8path(file.path));
       candidates[pathKey(path)].push_back({path, file.hash, item.modkit.id, false});
       if(!store_.contains(file.hash)) {
         throw Error("Missing store blob for " + path + ": " + file.hash);
@@ -502,7 +502,7 @@ ActivationReport Manager::activate(const std::string& profileId)
     const fs::path target = checkedTargetPath(gameRoot_, path);
     const bool currentExists = fs::exists(target);
     if(currentExists && !fs::is_regular_file(target)) {
-      throw Error("Activation target is not a regular file: " + target.string());
+      throw Error("Activation target is not a regular file: " + target.u8string());
     }
     const std::string currentHash = currentExists ? hashFile(target) : "";
     bool hadOriginal = false;

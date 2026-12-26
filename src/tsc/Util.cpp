@@ -34,7 +34,7 @@ void replaceFile(const fs::path& source, const fs::path& target)
   }
 #ifdef _WIN32
   if(!MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    throw Error("Cannot replace file: " + target.string());
+    throw Error("Cannot replace file: " + target.u8string());
   }
 #else
   fs::rename(source, target);
@@ -45,7 +45,7 @@ void copyFileVerified(const fs::path& source, const fs::path& target,
   const std::string& expectedHash)
 {
   if(!fs::is_regular_file(source)) {
-    throw Error("File not found: " + source.string());
+    throw Error("File not found: " + source.u8string());
   }
   if(!target.parent_path().empty()) {
     fs::create_directories(target.parent_path());
@@ -54,7 +54,7 @@ void copyFileVerified(const fs::path& source, const fs::path& target,
   try {
     fs::copy_file(source, temporary, fs::copy_options::overwrite_existing);
     if(!expectedHash.empty() && hashFile(temporary) != expectedHash) {
-      throw Error("Hash mismatch while copying: " + source.string());
+      throw Error("Hash mismatch while copying: " + source.u8string());
     }
     replaceFile(temporary, target);
   }
@@ -69,7 +69,7 @@ void removeIfExists(const fs::path& path)
   std::error_code error;
   fs::remove(path, error);
   if(error) {
-    throw Error("Cannot remove " + path.string() + ": " + error.message());
+    throw Error("Cannot remove " + path.u8string() + ": " + error.message());
   }
 }
 
@@ -95,7 +95,7 @@ fs::path checkedTargetPath(const fs::path& root, const std::string& relativePath
     current /= component;
     const fs::file_status status = fs::symlink_status(current);
     if(fs::exists(status) && fs::is_symlink(status)) {
-      throw Error("Symbolic links are not allowed in activation paths: " + current.string());
+      throw Error("Symbolic links are not allowed in activation paths: " + current.u8string());
     }
   }
   return current;

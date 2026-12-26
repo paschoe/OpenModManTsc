@@ -31,7 +31,7 @@ public:
 
   fs::path path(const std::string& relative = "") const
   {
-    return relative.empty() ? path_ : path_ / relative;
+    return relative.empty() ? path_ : path_ / fs::u8path(relative);
   }
 
 private:
@@ -61,7 +61,7 @@ void writeFile(const fs::path& path, const std::string& content)
   fs::create_directories(path.parent_path());
   std::ofstream output(path, std::ios::binary | std::ios::trunc);
   if(!output) {
-    throw std::runtime_error("Cannot write test file: " + path.string());
+    throw std::runtime_error("Cannot write test file: " + path.u8string());
   }
   output.write(content.data(), static_cast<std::streamsize>(content.size()));
 }
@@ -103,8 +103,24 @@ void testPathsAndVersions()
   expectThrow([&] { tsc::normalizePath(fs::path("Content/file.")); }, "Trailing dot was accepted");
   expectThrow([&] { tsc::normalizePath(fs::path("Content/file:stream")); }, "Alternate data stream was accepted");
   expectThrow([&] { tsc::normalizePath(fs::path("Content/bad?.txt")); }, "Reserved Windows character was accepted");
-  const std::string nonAscii = std::string("Content/") + "\xC3\x84" + ".txt";
-  expectThrow([&] { tsc::normalizePath(fs::u8path(nonAscii)); }, "Non-ASCII path was accepted without a portability check");
+  const std::string earlyFog = std::string("Assets/SAD2016/KoeblitzerBerglandV3/Weather/TTB Fr") + "\xC3\xBC" + "hnebel.bin";
+  tsc::validateUtf8(earlyFog);
+  expect(tsc::normalizePath(fs::u8path(earlyFog)) == earlyFog, "UTF-8 path was not preserved");
+  const std::string upperUmlaut = std::string("Content/") + "\xC3\x9C" + ".bin";
+  const std::string lowerUmlaut = std::string("Content/") + "\xC3\xBC" + ".bin";
+  expect(tsc::pathKey(upperUmlaut) == tsc::pathKey(lowerUmlaut), "Unicode umlaut case folding failed");
+  const std::string upperGreek = std::string("Content/") + "\xCE\xA9";
+  const std::string lowerGreek = std::string("Content/") + "\xCF\x89";
+  expect(tsc::pathKey(upperGreek) == tsc::pathKey(lowerGreek), "Greek case folding failed");
+  const std::string capitalSharpS = std::string("Content/") + "\xE1\xBA\x9E";
+  const std::string smallSharpS = std::string("Content/") + "\xC3\x9F";
+  expect(tsc::pathKey(capitalSharpS) == tsc::pathKey(smallSharpS), "Simple sharp-S case folding failed");
+  const std::string lowerOUmlaut = std::string("Content/") + "\xC3\xB6" + ".bin";
+  expect(tsc::pathKey(lowerUmlaut) != tsc::pathKey(lowerOUmlaut), "Distinct Unicode paths were folded together");
+  expectThrow([] { tsc::validateUtf8(std::string("Content/\xC3\x28")); }, "Invalid UTF-8 continuation was accepted");
+  expectThrow([] { tsc::validateUtf8(std::string("Content/\xC0\xAF")); }, "Overlong UTF-8 was accepted");
+  expectThrow([] { tsc::validateUtf8(std::string("Content/\xED\xA0\x80")); }, "UTF-8 surrogate was accepted");
+  expectThrow([] { tsc::validateUtf8(std::string("Content/\xE2\x82")); }, "Truncated UTF-8 was accepted");
   expect(tsc::compareVersions("1.2", "1.10") < 0, "Numeric version comparison failed");
   expect(tsc::compareVersions("1.2", "1.2.0") == 0, "Version padding failed");
   expectThrow([&] { tsc::compareVersions("999999999999999999999999", "1"); }, "Out-of-range version segment was not reported");
@@ -191,6 +207,38 @@ void testModkitStore()
   expectThrow([&] { manager.loadModkit("sample", "1.0"); }, "Tampered manifest hash was accepted");
 }
 
+void testUtf8Roundtrip()
+{
+  TempDirectory temp;
+  const std::string relative = std::string("Assets/SAD2016/KoeblitzerBerglandV3/Weather/TTB Fr") + "\xC3\xBC" + "hnebel.bin";
+  const fs::path relativePath = fs::u8path(relative);
+  const fs::path library = temp.path(std::string("bibliothek-") + "\xC3\xA4");
+  const fs::path game = temp.path(std::string("spiel-") + "\xC3\xB6");
+  fs::create_directories(game);
+  fs::create_directories(temp.path("before"));
+  writeFile(game / relativePath, "original");
+  writeFile(temp.path("after") / relativePath, "modified");
+  tsc::Manager manager = tsc::Manager::initialize(library, game);
+  const std::string name = std::string("Im K") + "\xC3\xB6" + "blitzer Bergland 3v2";
+  const tsc::Modkit modkit = manager.createModkit("utf8-mod", name, "1.0", tsc::Category::Route,
+    temp.path("before"), temp.path("after"), {}, true, true);
+  expect(modkit.files.size() == 1 && modkit.files.front().path == relative, "UTF-8 modkit path was not preserved");
+
+  tsc::Manager opened = tsc::Manager::open(library);
+  const tsc::Modkit loaded = opened.loadModkit(modkit.id, modkit.version);
+  expect(loaded.name == name && loaded.files.front().path == relative, "UTF-8 XML roundtrip failed");
+  opened.createProfile("utf8-profile", "UTF-8", tsc::ProfileKind::Route);
+  opened.addModkit("utf8-profile", modkit.id, modkit.version);
+  opened.activate("utf8-profile");
+  expect(readFile(game / relativePath) == "modified", "UTF-8 file was not activated");
+  expect(opened.loadState().files.at(tsc::pathKey(relative)).hadOriginal, "UTF-8 original backup was not tracked");
+
+  opened.createProfile("empty-profile", "Empty", tsc::ProfileKind::Route);
+  const tsc::ActivationReport report = opened.activate("empty-profile");
+  expect(report.restored == 1, "UTF-8 original restore count mismatch");
+  expect(readFile(game / relativePath) == "original", "UTF-8 original file was not restored");
+}
+
 void testActivationAndRestore()
 {
   TempDirectory temp;
@@ -265,6 +313,20 @@ void testCaseVariantConflicts()
   manager.addModkit("single-b", modkitB.id, modkitB.version);
   expectThrow([&] { manager.activate("single-b"); }, "Case-variant profile path change was not blocked");
   expect(readFile(temp.path("game/Content/File.txt")) == "a", "Case-variant profile change modified the active file");
+
+  const std::string unicodeUpper = std::string("Content/") + "\xC3\x9C" + "ber.txt";
+  const std::string unicodeLower = std::string("Content/") + "\xC3\xBC" + "ber.txt";
+  writeFile(temp.path("unicode-source-a") / fs::u8path(unicodeUpper), "upper");
+  writeFile(temp.path("unicode-source-b") / fs::u8path(unicodeLower), "lower");
+  const tsc::Modkit unicodeA = manager.createModkit("unicode-a", "Unicode A", "1.0", tsc::Category::Assets,
+    temp.path("empty"), temp.path("unicode-source-a"), {}, true, true);
+  const tsc::Modkit unicodeB = manager.createModkit("unicode-b", "Unicode B", "1.0", tsc::Category::Assets,
+    temp.path("empty"), temp.path("unicode-source-b"), {}, true, true);
+  manager.createProfile("unicode-combined", "Unicode combined", tsc::ProfileKind::Route);
+  manager.addModkit("unicode-combined", unicodeA.id, unicodeA.version);
+  manager.addModkit("unicode-combined", unicodeB.id, unicodeB.version);
+  expectThrow([&] { manager.activate("unicode-combined"); }, "Unicode case-variant candidates were not blocked");
+  expect(readFile(temp.path("game/Content/File.txt")) == "a", "Unicode case conflict changed the active state");
 }
 
 void testDeletionAndDependencies()
@@ -359,6 +421,7 @@ int main()
     {"paths and versions", testPathsAndVersions},
     {"snapshot diff", testSnapshotDiff},
     {"modkit store", testModkitStore},
+    {"utf8 roundtrip", testUtf8Roundtrip},
     {"activation and restore", testActivationAndRestore},
     {"case-variant conflicts", testCaseVariantConflicts},
     {"deletion and dependencies", testDeletionAndDependencies},
