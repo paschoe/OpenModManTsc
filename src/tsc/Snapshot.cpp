@@ -10,21 +10,21 @@ Snapshot takeSnapshot(const fs::path& root)
 {
   const fs::file_status rootStatus = fs::symlink_status(root);
   if(fs::is_symlink(rootStatus)) {
-    throw Error("Symbolic links are not supported as snapshot roots: " + root.string());
+    throw Error("Symbolic links are not supported as snapshot roots: " + root.u8string());
   }
   if(!fs::is_directory(rootStatus)) {
-    throw Error("Snapshot root is not a directory: " + root.string());
+    throw Error("Snapshot root is not a directory: " + root.u8string());
   }
   Snapshot snapshot;
   for(const auto& entry : fs::recursive_directory_iterator(root)) {
     if(entry.is_symlink()) {
-      throw Error("Symbolic links are not supported in snapshots: " + entry.path().string());
+      throw Error("Symbolic links are not supported in snapshots: " + entry.path().u8string());
     }
     if(entry.is_directory()) {
       continue;
     }
     if(!entry.is_regular_file()) {
-      throw Error("Unsupported file type in snapshot: " + entry.path().string());
+      throw Error("Unsupported file type in snapshot: " + entry.path().u8string());
     }
     FileEntry file;
     file.path = normalizePath(entry.path().lexically_relative(root));

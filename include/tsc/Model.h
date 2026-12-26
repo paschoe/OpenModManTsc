@@ -146,6 +146,7 @@ struct Journal
   std::vector<JournalOperation> operations;
 };
 
+void validateUtf8(const std::string& value);
 std::string normalizePath(const fs::path& path);
 std::string pathKey(const std::string& normalizedPath);
 Category parseCategory(const std::string& value);

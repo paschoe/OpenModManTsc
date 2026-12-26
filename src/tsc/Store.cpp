@@ -18,7 +18,7 @@ std::string Store::putFile(const fs::path& source)
   const fs::path target = blobPath(hash);
   if(fs::exists(target)) {
     if(!fs::is_regular_file(target) || hashFile(target) != hash) {
-      throw Error("Existing store blob is invalid: " + target.string());
+      throw Error("Existing store blob is invalid: " + target.u8string());
     }
     return hash;
   }

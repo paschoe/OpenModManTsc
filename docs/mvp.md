@@ -6,6 +6,7 @@ This increment adds a portable C++17 core and CLI next to the unchanged Win32 le
 
 - Recursive before/after snapshots with XXH3-64 file hashes (change detection, not a cryptographic signature).
 - Added, modified, and deleted file detection with normalized relative paths.
+- Validated UTF-8 paths and command-line arguments with deterministic Unicode 15.0 simple case folding for collision detection.
 - Immutable, hash-verified XML modkit manifests.
 - Content-addressed blob storage with deduplication.
 - Route and scenario profiles with pinned modkit versions and hashes.
@@ -30,7 +31,6 @@ This increment adds a portable C++17 core and CLI next to the unchanged Win32 le
 - Cross-process lockfiles, heartbeat handling, and hash revalidation during long operations.
 - Running-game detection and automatic stale-lock cleanup.
 - Durable fsync handling for power-loss guarantees and temporary-file cleanup after a crash.
-- Non-ASCII relative mod paths and Unicode case folding.
 - ZIP import/export.
 - Garbage collection of unreferenced store blobs, including retired original-backup blobs.
 - A measurable performance benchmark on multi-GB mods.
@@ -60,4 +60,4 @@ openmodman-tsc status --library ./library
 
 `modkit-create` requires `--accept` for added or modified files and the separate `--accept-deletions` flag when the diff contains deletions. Use `diff` first to review the changes. In case of a content conflict, `activate` stops before writing. After reviewing the candidates, set an explicit winner with `profile-override` and activate again.
 
-All mod file paths inside manifests are relative. The absolute game path is stored as UTF-8 only in the local `installation.xml`; the library location is represented by that file's parent directory. Symbolic links in snapshots and activation paths are rejected in this increment. Relative mod paths currently use a conservative portable ASCII subset: parent components, absolute paths, control or reserved Windows characters, trailing spaces/dots, and Windows device names are rejected. Modkit and profile IDs as well as modkit versions and dependency bounds use lowercase ASCII letters, digits, `-`, `_`, and `.` and must also be portable path components. These rules avoid silent case or path interpretation differences between Windows and Linux; Unicode path support is a later increment.
+All mod file paths inside manifests are relative and stored as UTF-8. The absolute game path is also stored as UTF-8 in the local `installation.xml`; the library location is represented by that file's parent directory. Symbolic links in snapshots and activation paths are rejected in this increment. Parent components, absolute paths, control or reserved Windows characters, trailing spaces/dots, and Windows device names remain invalid. Modkit and profile IDs as well as modkit versions and dependency bounds still use lowercase ASCII letters, digits, `-`, `_`, and `.` and must be portable path components. Path identity uses the deterministic Unicode 15.0 common and simple case-fold mappings, so case variants are detected consistently on Windows and Linux without depending on the system locale. Full multi-character case folds are not applied. The table can be regenerated with `python3 tools/generate_unicode_casefold.py`; Python and network access are needed only for that maintainer task, not for building or running the manager. The Unicode data notice is included in `tools/UNICODE-NOTICE.txt`.

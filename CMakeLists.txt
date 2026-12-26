@@ -27,6 +27,7 @@ target_compile_options(omtsc_thirdparty PRIVATE ${OMTSC_PUGI_FORCE_INCLUDE})
 add_library(omtsc_core STATIC
     src/tsc/Util.cpp
     src/tsc/Model.cpp
+    src/tsc/UnicodeCaseFold.cpp
     src/tsc/Hashing.cpp
     src/tsc/Snapshot.cpp
     src/tsc/Store.cpp
@@ -48,6 +49,10 @@ endif()
 
 add_executable(openmodman-tsc app/tsc_main.cpp)
 target_link_libraries(openmodman-tsc PRIVATE omtsc_core)
+if(MINGW)
+    target_compile_options(openmodman-tsc PRIVATE -municode)
+    target_link_options(openmodman-tsc PRIVATE -municode)
+endif()
 
 include(CTest)
 if(BUILD_TESTING AND OMTSC_BUILD_TESTS)
