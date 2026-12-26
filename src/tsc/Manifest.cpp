@@ -278,7 +278,7 @@ fs::path loadInstallation(const fs::path& path)
   return fs::u8path(requiredAttribute(root, "gameRoot"));
 }
 
-void saveJournal(const Journal& journal, const fs::path& path)
+void saveLegacyJournal(const Journal& journal, const fs::path& path)
 {
   pugi::xml_document document;
   pugi::xml_node root = document.append_child("journal");
@@ -297,7 +297,7 @@ void saveJournal(const Journal& journal, const fs::path& path)
   saveDocument(document, path);
 }
 
-Journal loadJournal(const fs::path& path)
+Journal loadLegacyJournal(const fs::path& path)
 {
   const pugi::xml_document document = loadDocument(path);
   const pugi::xml_node root = rootNode(document, "journal");

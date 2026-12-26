@@ -1,5 +1,7 @@
 #include "tsc/Manager.h"
 #include "tsc/Hashing.h"
+#include "tsc/Journal.h"
+#include "tsc/Util.h"
 
 #include <atomic>
 #include <chrono>
@@ -155,6 +157,23 @@ void testSnapshotDiff()
   }
 }
 
+void testStreamingCopy()
+{
+  TempDirectory temp;
+  writeFile(temp.path("source.txt"), "streaming-content");
+  writeFile(temp.path("target.txt"), "original");
+  tsc::HashAccumulator hash;
+  const std::string first = "streaming";
+  const std::string second = "-content";
+  hash.update(first.data(), first.size());
+  hash.update(second.data(), second.size());
+  expect(hash.digest() == tsc::hashString("streaming-content"), "Streaming hash mismatch");
+  expectThrow([&] { tsc::copyFileVerified(temp.path("source.txt"), temp.path("target.txt"), std::string(16, '0')); }, "Copy hash mismatch was accepted");
+  expect(readFile(temp.path("target.txt")) == "original", "Hash mismatch replaced the target file");
+  tsc::copyFileVerified(temp.path("source.txt"), temp.path("target.txt"), tsc::hashFile(temp.path("source.txt")));
+  expect(readFile(temp.path("target.txt")) == "streaming-content", "Verified streaming copy failed");
+}
+
 std::size_t countFiles(const fs::path& root)
 {
   std::size_t count = 0;
@@ -256,8 +275,13 @@ void testActivationAndRestore()
     temp.path("empty"), temp.path("scenario"), {}, true, true);
   manager.createProfile("route-profile", "Route", tsc::ProfileKind::Route);
   manager.addModkit("route-profile", routeModkit.id, routeModkit.version);
-  tsc::ActivationReport report = manager.activate("route-profile");
+  std::vector<tsc::ActivationProgress> progressEvents;
+  tsc::ActivationReport report = manager.activate("route-profile", [&](const tsc::ActivationProgress& progress) {
+    progressEvents.push_back(progress);
+  });
   expect(report.copied == 2, "Route activation copy count mismatch");
+  expect(progressEvents.size() == 2 && progressEvents.front().completed == 1 && progressEvents.back().completed == 2 &&
+    progressEvents.back().total == 2, "Activation progress was not reported");
   expect(readFile(temp.path("game/Content/shared.txt")) == "route", "Route file was not activated");
   expect(readFile(temp.path("game/Assets/untouched.txt")) == "untouched", "Unmanaged file was changed");
   expect(manager.loadState().files.at(tsc::pathKey("Content/shared.txt")).hadOriginal, "Original backup was not tracked");
@@ -372,6 +396,38 @@ void testDeletionAndDependencies()
   expectThrow([&] { manager.activate("cycle-profile"); }, "Dependency cycle was not blocked");
 }
 
+void testGroupedJournalRecovery()
+{
+  TempDirectory temp;
+  writeFile(temp.path("game/Content/a.txt"), "after-a");
+  writeFile(temp.path("game/Content/b.txt"), "before-b");
+  writeFile(temp.path("before-a.txt"), "before-a");
+  writeFile(temp.path("before-b.txt"), "before-b");
+  writeFile(temp.path("after-b.txt"), "after-b");
+  tsc::Manager manager = tsc::Manager::initialize(temp.path("library"), temp.path("game"));
+  tsc::Store store(temp.path("library/blobs"));
+  const std::string beforeHashA = store.putFile(temp.path("before-a.txt"));
+  const std::string beforeHashB = store.putFile(temp.path("before-b.txt"));
+  const std::string afterHashA = tsc::hashFile(temp.path("game/Content/a.txt"));
+  const std::string afterHashB = tsc::hashFile(temp.path("after-b.txt"));
+  tsc::State oldState;
+  oldState.activeProfileId = "old-profile";
+  tsc::saveState(oldState, temp.path("library/state.xml"));
+  fs::copy_file(temp.path("library/state.xml"), temp.path("library/state.rollback.xml"));
+  const tsc::JournalOperation first{"Content/a.txt", tsc::OperationType::Copy, true, beforeHashA, true, afterHashA, tsc::OperationStatus::Prepared};
+  const tsc::JournalOperation second{"Content/b.txt", tsc::OperationType::Copy, true, beforeHashB, true, afterHashB, tsc::OperationStatus::Prepared};
+  {
+    tsc::JournalWriter writer(temp.path("library/journal.log"), tsc::JournalOpenMode::Create, true);
+    writer.appendOperation(0, first);
+    writer.appendOperationAndApplied(1, second, 0);
+  }
+  manager.recover();
+  expect(readFile(temp.path("game/Content/a.txt")) == "before-a", "Grouped journal did not roll back the applied operation");
+  expect(readFile(temp.path("game/Content/b.txt")) == "before-b", "Grouped journal changed the prepared operation");
+  expect(manager.loadState().activeProfileId == "old-profile", "Grouped journal did not restore state");
+  expect(!fs::exists(temp.path("library/journal.log")), "Grouped journal was not cleaned up");
+}
+
 void testRecovery()
 {
   TempDirectory temp;
@@ -385,33 +441,67 @@ void testRecovery()
   oldState.activeProfileId = "old-profile";
   tsc::saveState(oldState, temp.path("library/state.xml"));
   fs::copy_file(temp.path("library/state.xml"), temp.path("library/state.rollback.xml"));
-  tsc::Journal journal;
-  journal.hadState = true;
-  journal.operations.push_back({"Content/file.txt", tsc::OperationType::Copy, true, beforeHash, true, afterHash, tsc::OperationStatus::Applied});
-  tsc::saveJournal(journal, temp.path("library/journal.xml"));
+  const tsc::JournalOperation operation{"Content/file.txt", tsc::OperationType::Copy, true, beforeHash, true, afterHash, tsc::OperationStatus::Applied};
+  const fs::path logPath = temp.path("library/journal.log");
+  const fs::path legacyPath = temp.path("library/journal.xml");
+  const auto writeLog = [&](tsc::OperationStatus status) {
+    tsc::JournalOperation prepared = operation;
+    prepared.status = tsc::OperationStatus::Prepared;
+    tsc::JournalWriter writer(logPath, tsc::JournalOpenMode::Create, true);
+    writer.appendOperation(0, prepared);
+    if(status != tsc::OperationStatus::Prepared) {
+      writer.appendStatus(0, status);
+    }
+  };
+
+  writeLog(tsc::OperationStatus::Applied);
   manager.recover();
   expect(readFile(temp.path("game/Content/file.txt")) == "before", "Journal rollback did not restore before-state");
   expect(manager.loadState().activeProfileId == "old-profile", "Journal rollback did not restore state");
-  expect(!fs::exists(temp.path("library/journal.xml")), "Journal was not cleaned up");
+  expect(!fs::exists(logPath), "Journal was not cleaned up");
 
   writeFile(temp.path("game/Content/file.txt"), "after");
   fs::copy_file(temp.path("library/state.xml"), temp.path("library/state.rollback.xml"), fs::copy_options::overwrite_existing);
-  tsc::saveJournal(journal, temp.path("library/journal.xml"));
+  writeLog(tsc::OperationStatus::Applied);
   writeFile(temp.path("game/Content/file.txt"), "external");
   expectThrow([&] { manager.recover(); }, "Recovery conflict was not detected");
   expect(readFile(temp.path("game/Content/file.txt")) == "external", "Recovery overwrote an external change");
 
-  journal.operations[0].status = tsc::OperationStatus::Prepared;
   writeFile(temp.path("game/Content/file.txt"), "after");
-  tsc::saveJournal(journal, temp.path("library/journal.xml"));
+  writeLog(tsc::OperationStatus::Prepared);
   expectThrow([&] { manager.recover(); }, "Uncertain prepared operation was rolled back automatically");
   expect(readFile(temp.path("game/Content/file.txt")) == "after", "Recovery overwrote an uncertain prepared operation");
-  expect(fs::exists(temp.path("library/journal.xml")), "Uncertain recovery discarded its journal");
+  expect(fs::exists(logPath), "Uncertain recovery discarded its journal");
 
   writeFile(temp.path("game/Content/file.txt"), "before");
   manager.recover();
   expect(readFile(temp.path("game/Content/file.txt")) == "before", "Prepared before-state was not preserved");
-  expect(!fs::exists(temp.path("library/journal.xml")), "Repeated recovery did not clean up its journal");
+  expect(!fs::exists(logPath), "Repeated recovery did not clean up its journal");
+
+  writeFile(temp.path("game/Content/file.txt"), "after");
+  fs::copy_file(temp.path("library/state.xml"), temp.path("library/state.rollback.xml"), fs::copy_options::overwrite_existing);
+  writeLog(tsc::OperationStatus::Applied);
+  const std::string logContent = readFile(logPath);
+  expect(!logContent.empty() && logContent.back() == '\n', "Journal test record is not newline terminated");
+  writeFile(logPath, logContent.substr(0, logContent.size() - 1));
+  expectThrow([&] { manager.recover(); }, "Truncated journal record was not detected");
+  expect(readFile(temp.path("game/Content/file.txt")) == "after", "Truncated journal caused an unsafe rollback");
+  expect(fs::exists(logPath), "Truncated journal was discarded");
+  fs::remove(logPath);
+
+  tsc::Journal legacyJournal;
+  legacyJournal.hadState = true;
+  legacyJournal.operations.push_back(operation);
+  tsc::saveLegacyJournal(legacyJournal, legacyPath);
+  manager.recover();
+  expect(readFile(temp.path("game/Content/file.txt")) == "before", "Legacy journal rollback failed");
+  expect(!fs::exists(legacyPath), "Legacy journal was not cleaned up");
+
+  writeFile(temp.path("game/Content/file.txt"), "after");
+  writeLog(tsc::OperationStatus::Applied);
+  tsc::saveLegacyJournal(legacyJournal, legacyPath);
+  expectThrow([&] { manager.recover(); }, "Simultaneous new and legacy journals were not rejected");
+  expect(readFile(temp.path("game/Content/file.txt")) == "after", "Conflicting journals caused a file change");
 }
 }
 
@@ -420,11 +510,13 @@ int main()
   const std::vector<std::pair<std::string, std::function<void()>>> tests = {
     {"paths and versions", testPathsAndVersions},
     {"snapshot diff", testSnapshotDiff},
+    {"streaming copy", testStreamingCopy},
     {"modkit store", testModkitStore},
     {"utf8 roundtrip", testUtf8Roundtrip},
     {"activation and restore", testActivationAndRestore},
     {"case-variant conflicts", testCaseVariantConflicts},
     {"deletion and dependencies", testDeletionAndDependencies},
+    {"grouped journal recovery", testGroupedJournalRecovery},
     {"recovery", testRecovery}
   };
   std::size_t failures = 0;

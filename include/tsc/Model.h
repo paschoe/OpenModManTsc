@@ -115,6 +115,13 @@ struct ActivationReport
   std::size_t unchanged = 0;
 };
 
+struct ActivationProgress
+{
+  std::size_t completed = 0;
+  std::size_t total = 0;
+  std::string path;
+};
+
 enum class OperationType
 {
   Copy,
