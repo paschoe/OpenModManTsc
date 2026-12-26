@@ -5,8 +5,12 @@
 #include "tsc/Snapshot.h"
 #include "tsc/Store.h"
 
+#include <functional>
+
 namespace tsc
 {
+using ActivationProgressCallback = std::function<void(const ActivationProgress&)>;
+
 class Manager
 {
 public:
@@ -28,7 +32,7 @@ public:
   Profile setOverride(const std::string& profileId, const std::string& path,
     const std::string& modkitId);
 
-  ActivationReport activate(const std::string& profileId);
+  ActivationReport activate(const std::string& profileId, ActivationProgressCallback progress = {});
   State loadState() const;
   void recover();
 
@@ -42,6 +46,7 @@ private:
   fs::path profilePath(const std::string& id) const;
   fs::path statePath() const;
   fs::path journalPath() const;
+  fs::path legacyJournalPath() const;
   fs::path rollbackStatePath() const;
   void validateId(const std::string& id) const;
 

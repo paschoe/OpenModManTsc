@@ -2,9 +2,11 @@
 
 #include "tsc/Hashing.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <fstream>
 #include <functional>
 
 #ifdef _WIN32
@@ -29,9 +31,6 @@ fs::path temporaryPath(const fs::path& target)
 
 void replaceFile(const fs::path& source, const fs::path& target)
 {
-  if(!target.parent_path().empty()) {
-    fs::create_directories(target.parent_path());
-  }
 #ifdef _WIN32
   if(!MoveFileExW(source.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
     throw Error("Cannot replace file: " + target.u8string());
@@ -47,13 +46,40 @@ void copyFileVerified(const fs::path& source, const fs::path& target,
   if(!fs::is_regular_file(source)) {
     throw Error("File not found: " + source.u8string());
   }
-  if(!target.parent_path().empty()) {
+  if(!target.parent_path().empty() && !fs::is_directory(target.parent_path())) {
     fs::create_directories(target.parent_path());
   }
   const fs::path temporary = temporaryPath(target);
   try {
-    fs::copy_file(source, temporary, fs::copy_options::overwrite_existing);
-    if(!expectedHash.empty() && hashFile(temporary) != expectedHash) {
+    std::ifstream input(source, std::ios::binary);
+    if(!input) {
+      throw Error("Cannot open file for copying: " + source.u8string());
+    }
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+    if(!output) {
+      throw Error("Cannot open temporary file for copying: " + temporary.u8string());
+    }
+    HashAccumulator hash;
+    std::array<char, 64 * 1024> buffer;
+    while(input) {
+      input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+      const std::streamsize count = input.gcount();
+      if(count > 0) {
+        hash.update(buffer.data(), static_cast<std::size_t>(count));
+        output.write(buffer.data(), count);
+        if(!output) {
+          throw Error("Cannot write temporary file: " + temporary.u8string());
+        }
+      }
+    }
+    if(!input.eof()) {
+      throw Error("Cannot read file for copying: " + source.u8string());
+    }
+    output.close();
+    if(!output) {
+      throw Error("Cannot close temporary file: " + temporary.u8string());
+    }
+    if(!expectedHash.empty() && hash.digest() != expectedHash) {
       throw Error("Hash mismatch while copying: " + source.u8string());
     }
     replaceFile(temporary, target);

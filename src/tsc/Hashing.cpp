@@ -3,25 +3,19 @@
 #include "xxhash/xxhash.h"
 
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <iomanip>
 #include <memory>
 #include <sstream>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace tsc
 {
 namespace
 {
-struct StateDeleter
-{
-  void operator()(XXH3_state_t* state) const
-  {
-    XXH3_freeState(state);
-  }
-};
-
 std::string digestString(XXH64_hash_t digest)
 {
   std::ostringstream output;
@@ -38,28 +32,68 @@ void appendField(std::string& target, const std::string& value)
 }
 }
 
+struct HashAccumulator::Impl
+{
+  XXH3_state_t* state = nullptr;
+
+  Impl()
+  {
+    state = XXH3_createState();
+    if(!state) {
+      throw Error("Cannot initialize hash state");
+    }
+    if(XXH3_64bits_reset(state) == XXH_ERROR) {
+      XXH3_freeState(state);
+      state = nullptr;
+      throw Error("Cannot initialize hash state");
+    }
+  }
+
+  ~Impl()
+  {
+    if(state) {
+      XXH3_freeState(state);
+    }
+  }
+};
+
+HashAccumulator::HashAccumulator() : impl_(std::make_unique<Impl>())
+{
+}
+
+HashAccumulator::~HashAccumulator() = default;
+
+void HashAccumulator::update(const void* data, std::size_t size)
+{
+  if(size > 0 && XXH3_64bits_update(impl_->state, data, size) == XXH_ERROR) {
+    throw Error("Cannot update hash state");
+  }
+}
+
+std::string HashAccumulator::digest() const
+{
+  return digestString(XXH3_64bits_digest(impl_->state));
+}
+
 std::string hashFile(const fs::path& path)
 {
   std::ifstream input(path, std::ios::binary);
   if(!input) {
     throw Error("Cannot open file for hashing: " + path.u8string());
   }
-  std::unique_ptr<XXH3_state_t, StateDeleter> state(XXH3_createState());
-  if(!state || XXH3_64bits_reset(state.get()) == XXH_ERROR) {
-    throw Error("Cannot initialize hash state");
-  }
-  std::vector<char> buffer(1024 * 1024);
+  HashAccumulator hash;
+  std::array<char, 64 * 1024> buffer;
   while(input) {
     input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
     const std::streamsize count = input.gcount();
-    if(count > 0 && XXH3_64bits_update(state.get(), buffer.data(), static_cast<std::size_t>(count)) == XXH_ERROR) {
-      throw Error("Cannot update hash for: " + path.u8string());
+    if(count > 0) {
+      hash.update(buffer.data(), static_cast<std::size_t>(count));
     }
   }
   if(!input.eof()) {
     throw Error("Cannot read file for hashing: " + path.u8string());
   }
-  return digestString(XXH3_64bits_digest(state.get()));
+  return hash.digest();
 }
 
 std::string hashBytes(const void* data, std::size_t size)
@@ -80,21 +114,42 @@ std::string computeModkitHash(const Modkit& modkit)
   appendField(canonical, modkit.name);
   appendField(canonical, modkit.version);
   appendField(canonical, categoryName(modkit.category));
-  std::vector<FileEntry> files = modkit.files;
-  std::sort(files.begin(), files.end(), [](const FileEntry& left, const FileEntry& right) {
-    return pathKey(left.path) < pathKey(right.path);
-  });
-  for(const FileEntry& file : files) {
-    appendField(canonical, normalizePath(fs::u8path(file.path)));
-    appendField(canonical, file.hash);
-    appendField(canonical, std::to_string(file.size));
+  struct FileHashEntry
+  {
+    std::string key;
+    std::string path;
+    const FileEntry* file;
+  };
+  std::vector<FileHashEntry> files;
+  files.reserve(modkit.files.size());
+  for(const FileEntry& file : modkit.files) {
+    std::string path = normalizePath(fs::u8path(file.path));
+    files.push_back({pathKey(path), std::move(path), &file});
   }
-  std::vector<std::string> deletions = modkit.deletions;
-  std::sort(deletions.begin(), deletions.end(), [](const std::string& left, const std::string& right) {
-    return pathKey(left) < pathKey(right);
+  std::sort(files.begin(), files.end(), [](const FileHashEntry& left, const FileHashEntry& right) {
+    return left.key < right.key;
   });
-  for(const std::string& path : deletions) {
-    appendField(canonical, normalizePath(fs::u8path(path)));
+  for(const FileHashEntry& entry : files) {
+    appendField(canonical, entry.path);
+    appendField(canonical, entry.file->hash);
+    appendField(canonical, std::to_string(entry.file->size));
+  }
+  struct DeletionHashEntry
+  {
+    std::string key;
+    std::string path;
+  };
+  std::vector<DeletionHashEntry> deletions;
+  deletions.reserve(modkit.deletions.size());
+  for(const std::string& deletion : modkit.deletions) {
+    std::string path = normalizePath(fs::u8path(deletion));
+    deletions.push_back({pathKey(path), std::move(path)});
+  }
+  std::sort(deletions.begin(), deletions.end(), [](const DeletionHashEntry& left, const DeletionHashEntry& right) {
+    return left.key < right.key;
+  });
+  for(const DeletionHashEntry& entry : deletions) {
+    appendField(canonical, entry.path);
   }
   std::vector<Dependency> dependencies = modkit.dependencies;
   std::sort(dependencies.begin(), dependencies.end(), [](const Dependency& left, const Dependency& right) {

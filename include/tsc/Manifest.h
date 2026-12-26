@@ -15,8 +15,8 @@ void saveState(const State& state, const fs::path& path);
 State loadState(const fs::path& path);
 void saveInstallation(const fs::path& gameRoot, const fs::path& path);
 fs::path loadInstallation(const fs::path& path);
-void saveJournal(const Journal& journal, const fs::path& path);
-Journal loadJournal(const fs::path& path);
+void saveLegacyJournal(const Journal& journal, const fs::path& path);
+Journal loadLegacyJournal(const fs::path& path);
 }
 
 #endif

@@ -1,5 +1,6 @@
 #include "tsc/Manager.h"
 
+#include <chrono>
 #include <iostream>
 #include <map>
 #include <set>
@@ -191,7 +192,16 @@ int run(int argc, char** argv)
     }
     else if(command == "activate") {
       tsc::Manager manager = tsc::Manager::open(arguments.get("library"));
-      const tsc::ActivationReport report = manager.activate(arguments.get("profile"));
+      auto lastProgress = std::chrono::steady_clock::now();
+      const tsc::ActivationReport report = manager.activate(arguments.get("profile"), [&](const tsc::ActivationProgress& progress) {
+        const auto now = std::chrono::steady_clock::now();
+        if(progress.completed == 1 || progress.completed == progress.total || progress.completed % 100 == 0 ||
+          now - lastProgress >= std::chrono::seconds(1)) {
+          std::cout << "Progress: " << progress.completed << "/" << progress.total << " ("
+                    << (progress.completed * 100 / progress.total) << "%) " << progress.path << "\n";
+          lastProgress = now;
+        }
+      });
       std::cout << "Copied: " << report.copied << ", removed: " << report.removed
                 << ", restored: " << report.restored << ", unchanged: " << report.unchanged << "\n";
     }

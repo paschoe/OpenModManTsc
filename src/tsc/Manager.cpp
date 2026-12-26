@@ -1,11 +1,13 @@
 #include "tsc/Manager.h"
 
 #include "tsc/Hashing.h"
+#include "tsc/Journal.h"
 #include "tsc/Util.h"
 
 #include <algorithm>
 #include <cctype>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <tuple>
@@ -139,6 +141,11 @@ fs::path Manager::statePath() const
 }
 
 fs::path Manager::journalPath() const
+{
+  return libraryRoot_ / "journal.log";
+}
+
+fs::path Manager::legacyJournalPath() const
 {
   return libraryRoot_ / "journal.xml";
 }
@@ -324,9 +331,9 @@ State Manager::loadState() const
   return tsc::loadState(statePath());
 }
 
-ActivationReport Manager::activate(const std::string& profileId)
+ActivationReport Manager::activate(const std::string& profileId, ActivationProgressCallback progress)
 {
-  if(fs::exists(journalPath())) {
+  if(fs::exists(journalPath()) || fs::exists(legacyJournalPath())) {
     recover();
   }
   const Profile profile = loadProfile(profileId);
@@ -588,36 +595,50 @@ ActivationReport Manager::activate(const std::string& profileId)
     }
   }
 
-  Journal journal;
-  journal.hadState = fs::exists(statePath());
-  if(journal.hadState) {
+  const bool hadState = fs::exists(statePath());
+  if(hadState) {
     copyFileVerified(statePath(), rollbackStatePath(), "");
   }
   else {
     removeIfExists(rollbackStatePath());
   }
-  saveJournal(journal, journalPath());
   try {
-    for(const PlannedOperation& planned : operations) {
-      journal.operations.push_back(planned.journal);
-      saveJournal(journal, journalPath());
-      const fs::path target = checkedTargetPath(gameRoot_, planned.journal.path);
-      switch(planned.journal.type) {
-        case OperationType::Copy:
-          store_.copyBlobTo(planned.sourceHash, target);
-          ++report.copied;
-          break;
-        case OperationType::Remove:
-          removeIfExists(target);
-          ++report.removed;
-          break;
-        case OperationType::Restore:
-          store_.copyBlobTo(planned.sourceHash, target);
-          ++report.restored;
-          break;
+    {
+      JournalWriter writer(journalPath(), JournalOpenMode::Create, hadState);
+      for(std::size_t index = 0; index < operations.size(); ++index) {
+        const PlannedOperation& planned = operations[index];
+        if(index == 0) {
+          writer.appendOperation(index, planned.journal);
+        }
+        else {
+          writer.appendOperationAndApplied(index, planned.journal, index - 1);
+          if(progress) {
+            progress(ActivationProgress{index, operations.size(), operations[index - 1].journal.path});
+          }
+        }
+        const fs::path target = checkedTargetPath(gameRoot_, planned.journal.path);
+        switch(planned.journal.type) {
+          case OperationType::Copy:
+            store_.copyBlobTo(planned.sourceHash, target);
+            ++report.copied;
+            break;
+          case OperationType::Remove:
+            removeIfExists(target);
+            ++report.removed;
+            break;
+          case OperationType::Restore:
+            store_.copyBlobTo(planned.sourceHash, target);
+            ++report.restored;
+            break;
+        }
       }
-      journal.operations.back().status = OperationStatus::Applied;
-      saveJournal(journal, journalPath());
+      if(!operations.empty()) {
+        const std::size_t last = operations.size() - 1;
+        writer.appendStatus(last, OperationStatus::Applied);
+        if(progress) {
+          progress(ActivationProgress{operations.size(), operations.size(), operations.back().journal.path});
+        }
+      }
     }
     saveState(newState, statePath());
     removeIfExists(journalPath());
@@ -637,12 +658,32 @@ ActivationReport Manager::activate(const std::string& profileId)
 
 void Manager::recover()
 {
-  if(!fs::exists(journalPath())) {
+  const bool hasJournal = fs::exists(journalPath());
+  const bool hasLegacyJournal = fs::exists(legacyJournalPath());
+  if(hasJournal && hasLegacyJournal) {
+    throw Error("Multiple journals found; manual recovery required");
+  }
+  if(!hasJournal && !hasLegacyJournal) {
     return;
   }
-  Journal journal = loadJournal(journalPath());
+  const fs::path activeJournalPath = hasJournal ? journalPath() : legacyJournalPath();
+  Journal journal = hasJournal ? loadJournal(activeJournalPath) : loadLegacyJournal(activeJournalPath);
+  std::unique_ptr<JournalWriter> writer;
+  if(hasJournal) {
+    writer = std::make_unique<JournalWriter>(activeJournalPath, JournalOpenMode::Append);
+  }
+  const auto markRolledBack = [&](std::size_t operationIndex) {
+    journal.operations[operationIndex].status = OperationStatus::RolledBack;
+    if(writer) {
+      writer->appendStatus(operationIndex, OperationStatus::RolledBack);
+    }
+    else {
+      saveLegacyJournal(journal, activeJournalPath);
+    }
+  };
   for(std::size_t index = journal.operations.size(); index > 0; --index) {
-    JournalOperation& operation = journal.operations[index - 1];
+    const std::size_t operationIndex = index - 1;
+    JournalOperation& operation = journal.operations[operationIndex];
     const fs::path target = checkedTargetPath(gameRoot_, operation.path);
     const bool currentExists = fs::exists(target);
     const std::string currentHash = currentExists ? hashFile(target) : "";
@@ -658,8 +699,7 @@ void Manager::recover()
       if(!matchesBefore) {
         throw Error("Recovery is uncertain for a prepared operation; manual decision required for: " + operation.path);
       }
-      operation.status = OperationStatus::RolledBack;
-      saveJournal(journal, journalPath());
+      markRolledBack(operationIndex);
       continue;
     }
     if(!matchesAfter) {
@@ -671,9 +711,9 @@ void Manager::recover()
     else if(currentExists) {
       removeIfExists(target);
     }
-    operation.status = OperationStatus::RolledBack;
-    saveJournal(journal, journalPath());
+    markRolledBack(operationIndex);
   }
+  writer.reset();
   if(journal.hadState) {
     if(!fs::is_regular_file(rollbackStatePath())) {
       throw Error("Rollback state is missing");
@@ -683,7 +723,7 @@ void Manager::recover()
   else {
     removeIfExists(statePath());
   }
-  removeIfExists(journalPath());
+  removeIfExists(activeJournalPath);
   removeIfExists(rollbackStatePath());
 }
 }

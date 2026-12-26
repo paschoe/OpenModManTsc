@@ -32,6 +32,7 @@ add_library(omtsc_core STATIC
     src/tsc/Snapshot.cpp
     src/tsc/Store.cpp
     src/tsc/Manifest.cpp
+    src/tsc/Journal.cpp
     src/tsc/Manager.cpp
 )
 target_include_directories(omtsc_core PUBLIC

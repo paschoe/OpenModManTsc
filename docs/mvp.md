@@ -15,7 +15,9 @@ This increment adds a portable C++17 core and CLI next to the unchanged Win32 le
 - Per-file overrides for conflicting content hashes.
 - Final-state delta activation without an intermediate route restoration.
 - Hash-verified backups of pre-existing files and restoration when a profile no longer needs them.
-- Write-ahead journal operations with prepared, applied, and rolled-back states plus a recovery command.
+- Append-only write-ahead journal with prepared, applied, and rolled-back states, grouped status writes, legacy XML recovery, and conservative truncation handling.
+- Streaming file copies with XXH3 verification in one read pass and atomic temporary-file replacement.
+- Throttled CLI progress and a synthetic 20,000-file activation/delta benchmark script.
 - Detection of external changes to managed files before writing; uncertain recovery states stop for a manual decision.
 
 ## Deliberately not included in this increment
@@ -45,6 +47,16 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
+
+A synthetic benchmark with 20,000 files and a delta switch containing 100 changes is available as an optional maintainer tool:
+
+```sh
+python3 tools/benchmark_activation.py --cli ./build/openmodman-tsc --files 20000 --delta-changes 100
+```
+
+The benchmark measures modkit creation, initial activation, a normal full copy, and the delta activation. Python is needed only for this tool and the Unicode table generator, not for building or running the manager.
+
+New activations use the append-only `journal.log`; `journal.xml` is accepted only for legacy recovery. Truncated or corrupt records and the simultaneous presence of both journal formats stop for a manual decision. Flushing journal records does not provide the deferred fsync/power-loss guarantee.
 
 ## CLI example
 
