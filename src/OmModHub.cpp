@@ -21,16 +21,17 @@
 
 #include "OmArchive.h"          //< Archive compression methods / level
 
+#ifdef _WIN32
 #include "OmModMan.h"
+#include "OmUtilWin.h"
+#include <commctrl.h>           //< ExtractIconW
+#endif
 
 #include "OmUtilFs.h"
 #include "OmUtilAlg.h"
 #include "OmUtilHsh.h"
 #include "OmUtilErr.h"
 #include "OmUtilStr.h"
-#include "OmUtilWin.h"
-
-#include <commctrl.h>           //< ExtractIconW
 
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmModHub.h"
@@ -43,7 +44,9 @@
 OmModHub::OmModHub(OmModMan* ModMan) :
   _ModMan(ModMan),
   _loaded(false),
+#ifdef _WIN32
   _icon_handle(nullptr),
+#endif
   _modlib_notify_cb(nullptr),
   _modlib_notify_ptr(nullptr),
   _netlib_notify_cb(nullptr),
@@ -83,10 +86,12 @@ OmModHub::~OmModHub()
 ///
 void OmModHub::close()
 {
+#ifdef _WIN32
   if(this->_psexec_hth) {
     this->_psexec_abort = true;
     WaitForSingleObject(this->_psexec_hth, 1000);
   }
+#endif
 
   this->_modlib_notify_cb = nullptr;
   this->_modlib_notify_ptr = nullptr;
@@ -94,7 +99,9 @@ void OmModHub::close()
   this->_netlib_notify_cb = nullptr;
   this->_netlib_notify_ptr = nullptr;
 
+#ifdef _WIN32
   Om_threadClear(this->_psexec_hth, this->_psexec_hwo);
+#endif
   this->_psexec_hth = nullptr;
   this->_psexec_hwo = nullptr;
 
@@ -106,9 +113,11 @@ void OmModHub::close()
   this->_title.clear();
 
   this->_icon_source.clear();
+#ifdef _WIN32
   if(this->_icon_handle)
     DestroyIcon(this->_icon_handle);
   this->_icon_handle = nullptr;
+#endif
 
   for(size_t i = 0; i < this->_channel_list.size(); ++i)
     delete this->_channel_list[i];
@@ -198,15 +207,15 @@ bool OmModHub::load()
     // we got a banner
     this->_icon_source = this->_xml.child(L"icon").content();
 
+#ifdef _WIN32
     HICON hIc = ExtractIconW(nullptr, this->_icon_source.c_str(), 0);
-    //HICON hIc = nullptr;
-    //ExtractIconExW(this->_icon_source.c_str(), 0, &hIc, nullptr, 1); //< large icon
 
     if(hIc) {
       this->_icon_handle = hIc;
     } else {
       this->_log(OM_LOG_WRN, L"load", L"application icon extraction failed.");
     }
+#endif
   }
 
   // we check for saved setup quiet mode option
@@ -343,6 +352,7 @@ void OmModHub::setIcon(const OmWString& path)
   if(!this->_xml.valid())
     return;
 
+#ifdef _WIN32
   // delete previous object
   if(this->_icon_handle)
     DestroyIcon(this->_icon_handle);
@@ -379,6 +389,22 @@ void OmModHub::setIcon(const OmWString& path)
       this->_xml.remChild(this->_xml.child(L"icon"));
     }
   }
+#else
+  // POSIX: icon extraction is not supported, just store the source path
+  if(!path.empty() && Om_isFile(path)) {
+    this->_icon_source = path;
+    if(this->_xml.hasChild(L"icon")) {
+      this->_xml.child(L"icon").setContent(this->_icon_source);
+    } else {
+      this->_xml.addChild(L"icon").setContent(this->_icon_source);
+    }
+  } else {
+    this->_icon_source.clear();
+    if(this->_xml.hasChild(L"icon")) {
+      this->_xml.remChild(this->_xml.child(L"icon"));
+    }
+  }
+#endif
 
   this->_xml.save();
 }
@@ -1071,6 +1097,15 @@ void OmModHub::abortPresets()
 ///
 void OmModHub::queuePresets(OmModPset* ModPset, Om_beginCb begin_cb, Om_progressCb progress_cb, Om_resultCb result_cb, void* user_ptr)
 {
+#ifndef _WIN32
+  // Asynchronous preset execution requires Win32 threading.
+  // Fail explicitly on POSIX rather than pretending to queue.
+  OM_UNUSED(begin_cb);
+  OM_UNUSED(progress_cb);
+  if(result_cb)
+    result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(ModPset));
+  return;
+#else
   if(this->_psexec_queue.empty()) {
 
     this->_psexec_begin_cb = begin_cb;
@@ -1108,15 +1143,24 @@ void OmModHub::queuePresets(OmModPset* ModPset, Om_beginCb begin_cb, Om_progress
     this->_psexec_hth = Om_threadCreate(OmModHub::_psexec_run_fn, this);
     this->_psexec_hwo = Om_threadWaitEnd(this->_psexec_hth, OmModHub::_psexec_end_fn, this);
   }
+#endif
 }
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#ifdef _WIN32
 DWORD WINAPI OmModHub::_psexec_run_fn(void* ptr)
+#else
+uint32_t OmModHub::_psexec_run_fn(void* ptr)
+#endif
 {
   OmModHub* self = static_cast<OmModHub*>(ptr);
+#ifdef _WIN32
   DWORD exit_code = 0;
+#else
+  uint32_t exit_code = 0;
+#endif
 
   #ifdef DEBUG
   std::wcout << "DEBUG => OmModHub::_psexec_run_fn : enter\n";
@@ -1221,7 +1265,11 @@ DWORD WINAPI OmModHub::_psexec_run_fn(void* ptr)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#ifdef _WIN32
 VOID WINAPI OmModHub::_psexec_end_fn(void* ptr,uint8_t fired)
+#else
+void OmModHub::_psexec_end_fn(void* ptr,uint8_t fired)
+#endif
 {
   OM_UNUSED(fired);
 
@@ -1232,7 +1280,9 @@ VOID WINAPI OmModHub::_psexec_end_fn(void* ptr,uint8_t fired)
   #endif // DEBUG
 
   //DWORD exit_code = Om_threadExitCode(self->_install_hth);
+#ifdef _WIN32
   Om_threadClear(self->_psexec_hth, self->_psexec_hwo);
+#endif
 
   self->_psexec_dones = 0;
   self->_psexec_percent = 0;
@@ -1435,8 +1485,16 @@ void OmModHub::setLayoutOverviewSpan(int span)
 ///
 void OmModHub::_log(unsigned level, const OmWString& origin,  const OmWString& detail) const
 {
+#ifdef _WIN32
+  if(!this->_ModMan)
+    return;
   OmWString root(L"ModHub["); root.append(this->_title); root.append(L"].");
   this->_ModMan->escalateLog(level, root + origin, detail);
+#else
+  OM_UNUSED(level);
+  OM_UNUSED(origin);
+  OM_UNUSED(detail);
+#endif
 }
 
 ///

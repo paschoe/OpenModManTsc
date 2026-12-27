@@ -86,6 +86,7 @@ add_library(omm_core STATIC
     src/OmModPack.cpp
     src/OmModPset.cpp
     src/OmModChan.cpp
+    src/OmModHub.cpp
     src/OmUtil/OmUtilErr.cpp
     src/OmUtil/OmUtilHsh.cpp
     src/OmUtil/OmUtilPkg.cpp

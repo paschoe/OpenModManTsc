@@ -2,6 +2,7 @@
 #include "OmArchive.h"
 #include "OmModChan.h"
 #include "OmModChanBase.h"
+#include "OmModHub.h"
 #include "OmModHubBase.h"
 #include "OmModPack.h"
 #include "OmModPset.h"
@@ -1264,6 +1265,130 @@ void testConcreteChannelUnsupportedOps()
   chan.close();
 }
 #endif // _WIN32
+
+#ifndef _WIN32
+/// \brief Concrete OmModHub fixture — POSIX only.
+///
+/// Exercises the real OmModHub (not a stub) against temporary directories:
+/// XML open, channel discovery from subdirectories, createChannel,
+/// preset creation/management, and channel selection.
+void testConcreteHubRoundtrip()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+
+  // Create hub home directory with a hub definition file
+  const fs::path hubHome = temp.path("hub");
+  fs::create_directories(hubHome);
+
+  const fs::path hubXmlPath = hubHome / "hub.omx";
+  {
+    OmXmlConf xml(OM_XMAGIC_HUB);
+    xml.addChild(L"uuid").setContent(L"{test-hub-1}");
+    xml.addChild(L"title").setContent(L"Test Hub");
+    expect(xml.save(widePath(hubXmlPath)), "OMM hub XML fixture creation failed");
+  }
+
+  // Create a target directory for channels
+  const fs::path targetDir = temp.path("target");
+  fs::create_directories(targetDir);
+
+  // Pre-create a channel subdirectory with a channel definition
+  // (simulates an existing channel that the Hub should discover on load)
+  const fs::path existingChanDir = hubHome / "Existing_Channel";
+  fs::create_directories(existingChanDir);
+  {
+    OmXmlConf xml(OM_XMAGIC_CHN);
+    xml.addChild(L"uuid").setContent(L"{existing-channel-1}");
+    OmXmlNode titleNode = xml.addChild(L"title");
+    titleNode.setContent(L"Existing Channel");
+    titleNode.setAttr(L"index", 0);
+    xml.addChild(L"install").setContent(widePath(targetDir));
+    OmXmlNode comp = xml.addChild(L"backup_comp");
+    comp.setAttr(L"method", -1);
+    comp.setAttr(L"level", -1);
+    expect(xml.save(widePath(existingChanDir / "channel.omx")),
+      "OMM existing channel XML fixture creation failed");
+  }
+
+  // Open the Hub — should discover the existing channel
+  OmModHub hub(nullptr); //< nullptr ModMan on POSIX
+  expect(hub.open(widePath(hubXmlPath)), "OMM concrete hub open failed");
+  expect(hub.valid(), "OMM concrete hub is not valid after open");
+  expect(hub.uuid() == L"{test-hub-1}", "OMM concrete hub UUID changed");
+  expect(hub.title() == L"Test Hub", "OMM concrete hub title changed");
+  expect(hub.home() == widePath(hubHome), "OMM concrete hub home path changed");
+
+  // The existing channel should have been discovered
+  expect(hub.channelCount() == 1, "OMM concrete hub did not discover the existing channel");
+  OmModChan* chan = hub.findChannel(L"{existing-channel-1}");
+  expect(chan != nullptr, "OMM concrete hub findChannel failed for existing channel");
+  expect(chan->title() == L"Existing Channel", "OMM concrete hub discovered channel title changed");
+
+  // Create a new channel via the Hub
+  expect(hub.createChannel(L"New Channel", widePath(targetDir), L"", L""),
+    "OMM concrete hub createChannel failed");
+  expect(hub.channelCount() == 2, "OMM concrete hub channel count did not increase after createChannel");
+
+  // Find the new channel by title (findChannel searches by UUID)
+  bool foundNew = false;
+  for(size_t i = 0; i < hub.channelCount(); ++i) {
+    if(hub.getChannel(i)->title() == L"New Channel") {
+      foundNew = true;
+      break;
+    }
+  }
+  expect(foundNew, "OMM concrete hub did not find the newly created channel");
+
+  // Verify the new channel's home directory and default subdirs were created
+  const fs::path newChanDir = hubHome / "New_Channel";
+  expect(fs::is_directory(newChanDir), "OMM concrete hub did not create the new channel home directory");
+  expect(fs::is_directory(newChanDir / "Library"), "OMM concrete hub did not create the new channel Library");
+  expect(fs::is_directory(newChanDir / "Backup"), "OMM concrete hub did not create the new channel Backup");
+  expect(fs::is_regular_file(newChanDir / "channel.omx"), "OMM concrete hub did not create the new channel definition file");
+
+  // Test channel selection
+  expect(hub.selectChannel(0), "OMM concrete hub selectChannel(0) failed");
+  expect(hub.activeChannel() != nullptr, "OMM concrete hub activeChannel returned nullptr after select");
+  expect(hub.activeChannelIndex() == 0, "OMM concrete hub activeChannelIndex changed after select");
+
+  // Test preset creation
+  OmModPset* pset = hub.createPreset(L"Test Preset");
+  expect(pset != nullptr, "OMM concrete hub createPreset failed");
+  expect(hub.presetCount() == 1, "OMM concrete hub preset count did not increase after createPreset");
+  expect(fs::is_directory(hubHome / ".Presets"), "OMM concrete hub did not create the .Presets directory");
+
+  // Test preset deletion
+  expect(hub.deletePreset(0) == OM_RESULT_OK, "OMM concrete hub deletePreset failed");
+  expect(hub.presetCount() == 0, "OMM concrete hub preset count did not decrease after deletePreset");
+
+  // Test layout options roundtrip
+  hub.setLayoutChannelsShow(false);
+  expect(!hub.layoutChannelsShow(), "OMM concrete hub layoutChannelsShow did not update");
+  hub.setLayoutChannelsSpan(142);
+  expect(hub.layoutChannelsSpan() == 142, "OMM concrete hub layoutChannelsSpan did not update");
+
+  // Test title update
+  hub.setTitle(L"Renamed Hub");
+  expect(hub.title() == L"Renamed Hub", "OMM concrete hub setTitle did not update");
+
+  // Verify POSIX explicit-failure for async preset execution
+  bool gotAbort = false;
+  auto resultCb = [](void* user, OmResult result, uint64_t) {
+    if(result == OM_RESULT_ABORT)
+      *static_cast<bool*>(user) = true;
+  };
+  OmModPset* dummyPset = hub.createPreset(L"Async Test");
+  expect(dummyPset != nullptr, "OMM concrete hub createPreset for async test failed");
+  hub.queuePresets(dummyPset, nullptr, nullptr, resultCb, &gotAbort);
+  expect(gotAbort, "OMM POSIX queuePresets did not issue OM_RESULT_ABORT callback");
+  hub.deletePreset(hub.presetCount() - 1);
+
+  hub.close();
+  expect(!hub.valid(), "OMM concrete hub remained valid after close");
+  expect(hub.channelCount() == 0, "OMM concrete hub retained channels after close");
+}
+#endif // _WIN32
 }
 
 int main()
@@ -1286,7 +1411,8 @@ int main()
     {"OMM backup rejects malformed hash", testBackupRejectsMalformedHash},
 #ifndef _WIN32
     {"OMM concrete channel roundtrip", testConcreteChannelRoundtrip},
-    {"OMM concrete channel unsupported ops", testConcreteChannelUnsupportedOps}
+    {"OMM concrete channel unsupported ops", testConcreteChannelUnsupportedOps},
+    {"OMM concrete hub roundtrip", testConcreteHubRoundtrip}
 #endif
   };
 

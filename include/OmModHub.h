@@ -19,7 +19,9 @@
 #define OMMODHUB_H
 
 #include "OmBase.h"
+#ifdef _WIN32
 #include "OmBaseWin.h"
+#endif
 
 #include "OmXmlConf.h"
 
@@ -27,7 +29,6 @@ class OmModMan;
 #include "OmModChan.h"
 #include "OmModHubBase.h"
 #include "OmModPset.h"
-#include "OmDirNotify.h"
 
 /// \brief Mod Hub object.
 ///
@@ -140,9 +141,15 @@ class OmModHub : public OmModHubBase
     ///
     /// \return Banner bitmap handle.
     ///
+#ifdef _WIN32
     const HICON& icon() const {
       return this->_icon_handle;
     }
+#else
+    void* icon() const {
+      return nullptr;
+    }
+#endif
     /// \brief Get Mod Hub icon source path.
     ///
     /// Returns Mod Hub icon source path.
@@ -599,7 +606,9 @@ class OmModHub : public OmModHubBase
 
     OmWString             _icon_source;
 
+#ifdef _WIN32
     HICON                 _icon_handle;
+#endif
 
     // Active Channel libraries monitoring
     void                  _modlib_notify_enable(bool enable);
@@ -642,9 +651,15 @@ class OmModHub : public OmModHubBase
 
     uint32_t              _psexec_percent;
 
+#ifdef _WIN32
     static DWORD WINAPI   _psexec_run_fn(void*);
 
     static VOID WINAPI    _psexec_end_fn(void*,uint8_t);
+#else
+    static uint32_t       _psexec_run_fn(void*);
+
+    static void           _psexec_end_fn(void*,uint8_t);
+#endif
 
     Om_beginCb            _psexec_begin_cb;
 

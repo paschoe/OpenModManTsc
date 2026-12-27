@@ -158,13 +158,21 @@ class OmModChan : public OmModChanBase
     /// \param[in] notify_cb  : Callback to receive changes notifications
     /// \param[in] user_ptr   : Custom pointer to be passed to callback
     ///
+#ifdef _WIN32
     void notifyNetLibraryStart(Om_notifyCb notify_cb, void* user_ptr);
+#else
+    void notifyNetLibraryStart(Om_notifyCb, void*) {}
+#endif
 
     /// \brief Stop Network Library changes notifications
     ///
     /// Stops Network Library changes notifications emission.
     ///
+#ifdef _WIN32
     void notifyNetLibraryStop();
+#else
+    void notifyNetLibraryStop() {}
+#endif
 
     /// \brief Clear Mod Library
     ///
