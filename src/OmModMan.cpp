@@ -20,12 +20,6 @@
 #ifdef _WIN32
 #include "OmBaseWin.h"
 #include <shlobj.h>
-
-#include "OmBaseUi.h"
-#include "OmUtilDlg.h"
-#include "OmUtilSys.h"
-
-#include "OmDialog.h"
 #endif
 
 #include "OmBaseApp.h"
@@ -120,7 +114,7 @@ bool OmModMan::init(const char* arg)
     int32_t result = Om_dirCreateRecursive(this->_home);
     if(result != 0) {
       this->_error(L"", Om_errCreate(L"Application data directory", this->_home, result));
-#ifdef _WIN32
+#ifdef OM_WIN32_DIALOGS
       Om_dlgBox_err(L"Initialization error", L"Mod Manager initialization failed:", this->_lasterr);
 #endif
       return false;
@@ -156,7 +150,7 @@ bool OmModMan::init(const char* arg)
       // this is not a fatal error, but this will surely be a problem...
       OmWString error_str = Om_errInit(L"Configuration file", conf_path, this->_xml.lastErrorStr());
       this->_log(OM_LOG_WRN, L"", error_str);
-#ifdef _WIN32
+#ifdef OM_WIN32_DIALOGS
       Om_dlgBox_wrn(L"Initialization error", L"Mod Manager initialization error:", error_str);
 #endif
     }
@@ -200,7 +194,7 @@ bool OmModMan::init(const char* arg)
 
       if(OM_RESULT_OK != this->openHub(path_ls[i], false, true)) {
 
-#ifdef _WIN32
+#ifdef OM_WIN32_DIALOGS
         Om_dlgBox_okl(nullptr, L"Hub startup load", IDI_DLG_ERR, L"Startup Hub open failed",
                       path_ls[i], this->lastError());
 
@@ -211,7 +205,7 @@ bool OmModMan::init(const char* arg)
           remv_ls.push_back(path_ls[i]);
         }
 #else
-        // On POSIX, log the error and remove invalid startup hubs automatically
+        // Without dialog support, log the error and remove invalid startup hubs automatically
         this->_log(OM_LOG_WRN, L"Manager.init", L"Startup Hub open failed: " + path_ls[i]);
         remv_ls.push_back(path_ls[i]);
 #endif
@@ -247,7 +241,7 @@ bool OmModMan::init(const char* arg)
         path.erase(0, 1); path.pop_back();
       }
 
-#ifdef _WIN32
+#ifdef OM_WIN32_DIALOGS
       Om_dlgBox_err(L"Error opening file", L"Unable to open file \""+path+L"\":", this->lastError());
 #else
       this->_log(OM_LOG_ERR, L"Manager.init", L"Unable to open file: " + path);
@@ -1146,15 +1140,11 @@ void OmModMan::_log(unsigned level, const OmWString& origin, const OmWString& de
 {
   // get local time
   int t_h, t_m, t_s;
-#ifdef _WIN32
-  Om_getTime(&t_s, &t_m, &t_h);
-#else
   time_t raw_time = time(nullptr);
   struct tm* time_info = localtime(&raw_time);
   t_h = time_info->tm_hour;
   t_m = time_info->tm_min;
   t_s = time_info->tm_sec;
-#endif
 
   wchar_t hour[32];
   swprintf(hour, 32, L"[%02d:%02d:%02d]", t_h, t_m, t_s);
