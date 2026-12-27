@@ -19,6 +19,16 @@
 
 #include "OmBase.h"
 
+/// \brief Get platform error string
+///
+/// Returns the error string corresponding to the given platform error code.
+///
+/// \param[in] code    : Platform error code.
+///
+/// \return Error string.
+///
+OmWString Om_getErrorStr(int code);
+
 /// \brief Invalid directory error message.
 ///
 /// Compose error string for invalid or non existing directory.

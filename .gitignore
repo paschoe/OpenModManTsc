@@ -11,4 +11,6 @@ setup/*.exe
 setup/*.zip
 setup/OpenModMan_x86/
 setup/OpenModMan_x64/
-
+build*/
+__pycache__/
+*.pyc

@@ -1,75 +1,83 @@
-# OpenModManTsc MVP increment
+# OMM reuse and Linux/Windows port — current slice
 
-This increment adds a portable C++17 core and CLI next to the unchanged Win32 legacy application. It is a vertical slice, not the complete specification.
+This document describes the current migration, not a completed Train Simulator mod manager. The existing Open Mod Manager application is the implementation base. The rejected parallel `src/tsc` prototype and its CLI/tests have been removed; unported prototype workflows are not current OMM behavior. Their design history remains in Git and the superseded ADRs.
 
-## Implemented
+## Confirmed direction
 
-- Recursive before/after snapshots with XXH3-64 file hashes (change detection, not a cryptographic signature).
-- Added, modified, and deleted file detection with normalized relative paths.
-- Validated UTF-8 paths and command-line arguments with deterministic Unicode 15.0 simple case folding for collision detection.
-- Immutable, hash-verified XML modkit manifests.
-- Content-addressed blob storage with deduplication.
-- Route and scenario profiles with pinned modkit versions and hashes.
-- Declared dependency ranges, missing dependency checks, and cycle detection.
-- Deterministic load ordering using dependencies and `assets -> route -> rollingstock -> scenario`.
-- Per-file overrides for conflicting content hashes.
-- Final-state delta activation without an intermediate route restoration.
-- Hash-verified backups of pre-existing files and restoration when a profile no longer needs them.
-- Append-only write-ahead journal with prepared, applied, and rolled-back states, grouped status writes, legacy XML recovery, and conservative truncation handling.
-- Streaming file copies with XXH3 verification in one read pass and atomic temporary-file replacement.
-- Throttled CLI progress and a synthetic 20,000-file activation/delta benchmark script.
-- Detection of external changes to managed files before writing; uncertain recovery states stop for a manual decision.
+- Reuse OMM's `OmModMan`, Hub, Channel, Package, Preset, Backup, XML formats, utility interfaces, and GUI workflows.
+- Adapt the existing GUI to native wxWidgets on both Linux and Windows while retaining Win32 where practical. Both platforms are required end targets.
+- Preserve OMM's per-Channel Preset setup/install lists, Package identity/hash, sequential installation, per-Package backups, and overlap restoration as the baseline.
+- Port reviewed before/after creation, separate Added/Modified/Deleted review, safe handling of external changes, UTF-8 paths, and useful historical regression cases into OMM through explicit migration decisions.
+- Do not recreate the removed prototype or silently adopt its ordered-Modkit activation, content-addressed state, journals, or external-change policies as OMM behavior.
 
-## Deliberately not included in this increment
+See [ADR 0003](adr/0003-reuse-openmodman-and-port-gui.md) and [ADR 0004](adr/0004-portable-hashes-and-path-collisions.md). Prototype ADRs 0001 and 0002 are superseded and retained only as design history.
 
-- Graphical user interface.
-- Read-only structure discovery, installation scanning, and storage of mapping rules.
-- Granular per-file inclusion/exclusion in the creation review list.
-- Clean baseline manifest creation and validation.
-- SteamCMD download or activation.
-- Automatic dependency resolution or automatic updates.
-- Modkit update migration assistant.
-- Process detection for a running game.
-- Cross-process lockfiles, heartbeat handling, and hash revalidation during long operations.
-- Running-game detection and automatic stale-lock cleanup.
-- Durable fsync handling for power-loss guarantees and temporary-file cleanup after a crash.
-- ZIP import/export.
-- Garbage collection of unreferenced store blobs, including retired original-backup blobs.
-- A measurable performance benchmark on multi-GB mods.
-- Productive use with a real Train Simulator installation.
+## Currently implemented in this slice
 
-The legacy Code::Blocks/Win32 project is not built by the new CMake build.
+- CMake builds existing legacy OMM sources and the portable fixture test.
+- Existing `OmVersion`, `OmXmlConf`, and package identity parsing are exercised through their public interfaces with temporary fixtures.
+- Linux implementations behind the existing OMM string and filesystem utility interfaces provide UTF-8 conversion and portable path/file operations needed by the next domain port.
+- The existing `OmArchive` interface has portable Win32/POSIX guards and UTF-8 entry-path handling. Store-method archives roundtrip through memory and filesystem entries, including repeated extraction, UTF-8 paths, and POSIX attribute restoration. Memory extraction takes an explicit destination capacity; extraction rejects short buffers, truncated payloads, CRC mismatches, invalid entry counts, and post-close access. Stream cleanup and entry-close errors are propagated. This is the archive dependency seam for `OmModPack`, not a ported Package implementation.
+- The shared `OmUtilErr.cpp` provides `Om_getErrorStr` on both platforms: existing symbolic Win32 errors on Windows and `std::error_code` messages on POSIX.
+- Deflate, LZMA/XZ, and Zstd can be enabled through `OM_ENABLE_ZLIB`, `OM_ENABLE_LZMA`, and `OM_ENABLE_ZSTD`; they default to ON and require development packages. Earlier host verification covered deflate and LZMA. LZMA2/XZ and Zstd remain unverified.
+- Wide-string `Om_getXXHash3` and `Om_getCRC64` hash the exact original string as UTF-16LE on both platforms. Fixed ASCII, BMP, and astral vectors cover compatibility; invalid UTF-16 is rejected by checked overloads without modifying output. Raw-byte and file-content hashes remain separate. Windows file hashing retains native `CreateFileW` sharing behavior; handle overloads check seek/read failures. These branches are source-reviewed but not compiled or run on Windows.
+- Filename extraction accepts both `/` and `\`. Strict checked parsers enforce Backup 16-hex-digit hashes, decimal `uint64` Preset/XML values, and repository 16/32-hex-digit checksums, rejecting malformed, trailing, and overflowing values without modifying output. Legacy `Om_strToUint64` retains its historic `g`–`z` behavior for unported callers; new portable readers must use checked forms. Domain readers have not yet been migrated.
+- Unicode path-collision utilities use deterministic Unicode 15.0.0 simple case folding and separator equivalence while preserving original paths. Newer mappings are excluded; `tools/generate_unicode_casefold.py` regenerates the OMM table for a separately reviewed update. Fixtures cover case variants, astral characters, invalid UTF-16, null outputs, and no file modification. Package/Channel enforcement and exact-overlap integration are following slices; `Om_namesMatches` is unchanged.
+- An optional wxWidgets application target provides the initial native GUI seam. It is not a completed port of `OmUiMan` or the other OMM dialogs and has not been built in the sandbox.
 
-## Build and test
+Source presence alone is not evidence that a target builds or runs; see “Verification” below.
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
-```
+## Not yet ported
 
-A synthetic benchmark with 20,000 files and a delta switch containing 100 changes is available as an optional maintainer tool:
+- `OmModMan`, Hub, Channel, Package, Preset, and Backup execution on Linux. Their remaining Win32 threading, image, network, and dialog dependencies require incremental adapters.
+- Integration of checked hash/number parsers and collision utilities into Package, Channel, Preset, Backup, and repository readers. ADR 0004 defines their contracts, including read-only handling of malformed or ambiguous historic metadata; this slice does not enforce them end to end.
+- LZMA2/XZ and Zstd archive roundtrips. Direct sandbox coverage is store-only because compression development headers are unavailable there.
+- Existing Win32 dialogs and workflows in wxWidgets, including the main window, property dialogs, wizards, package editor, and repository editor.
+- Reviewed snapshot-based Package creation in the OMM GUI.
+- External-change Ask/Keep/Replace behavior in OMM. Legacy OMM does not currently provide the removed prototype policy model.
+- Prototype ordered-Modkit delta activation, content-addressed state, and journal recovery as OMM features. These require separate design decisions and must not silently replace OMM backup/restore behavior.
+- Packed `.ap` import/export or direct `.ap` activation.
+- Migration or repair of existing real mod libraries.
 
-```sh
-python3 tools/benchmark_activation.py --cli ./build/openmodman-tsc --files 20000 --delta-changes 100
-```
+## Safety and real data
 
-The benchmark measures modkit creation, initial activation, a normal full copy, and the delta activation. Python is needed only for this tool and the Unicode table generator, not for building or running the manager.
+Use temporary fixtures only. Do not activate, repair, clean, migrate, or otherwise mutate `/games/Mod Repository/Train Simulator` or the real `koeblv32` modkit without separate explicit approval.
 
-New activations use the append-only `journal.log`; `journal.xml` is accepted only for legacy recovery. Truncated or corrupt records and the simultaneous presence of both journal formats stop for a manual decision. Flushing journal records does not provide the deferred fsync/power-loss guarantee.
+The real `koeblv32/2.0.0.xml` incorrectly captured `Content/PlayerProfiles.bin` (hash `dba6fc4b0dce96dd`, size 6294, `hadOriginal="false"`). Do not hand-edit it. Future OMM creation review must permit omitting such a file locally without introducing a global exclusion rule.
 
-## CLI example
+## Build and test on the host
+
+CMake, CTest, wxWidgets, and compression development headers are unavailable in the agent sandbox. On the host, install zlib, liblzma, and zstd development packages (and wxWidgets only for the optional GUI), then run from the repository root in a fresh build directory:
 
 ```sh
-openmodman-tsc init --library ./library --game /path/to/TrainSimulator
-openmodman-tsc diff --before ./mock-before --after ./mock-after
-openmodman-tsc modkit-create --library ./library --id route-a --name "Route A" --version 1.0.0 --category route --before ./mock-before --after ./mock-after --accept
-openmodman-tsc profile-create --library ./library --id route-a-profile --name "Route A" --kind route
-openmodman-tsc profile-add --library ./library --profile route-a-profile --modkit route-a --version 1.0.0
-openmodman-tsc activate --library ./library --profile route-a-profile
-openmodman-tsc status --library ./library
+cmake -S . -B build-omm -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-omm --parallel
+ctest --test-dir build-omm --output-on-failure
 ```
 
-`modkit-create` requires `--accept` for added or modified files and the separate `--accept-deletions` flag when the diff contains deletions. Use `diff` first to review the changes. In case of a content conflict, `activate` stops before writing. After reviewing the candidates, set an explicit winner with `profile-override` and activate again.
+If only zstd is unavailable:
 
-All mod file paths inside manifests are relative and stored as UTF-8. The absolute game path is also stored as UTF-8 in the local `installation.xml`; the library location is represented by that file's parent directory. Symbolic links in snapshots and activation paths are rejected in this increment. Parent components, absolute paths, control or reserved Windows characters, trailing spaces/dots, and Windows device names remain invalid. Modkit and profile IDs as well as modkit versions and dependency bounds still use lowercase ASCII letters, digits, `-`, `_`, and `.` and must be portable path components. Path identity uses the deterministic Unicode 15.0 common and simple case-fold mappings, so case variants are detected consistently on Windows and Linux without depending on the system locale. Full multi-character case folds are not applied. The table can be regenerated with `python3 tools/generate_unicode_casefold.py`; Python and network access are needed only for that maintainer task, not for building or running the manager. The Unicode data notice is included in `tools/UNICODE-NOTICE.txt`.
+```sh
+cmake -S . -B build-omm -DCMAKE_BUILD_TYPE=Debug -DOM_ENABLE_ZSTD=OFF
+cmake --build build-omm --parallel
+ctest --test-dir build-omm --output-on-failure
+```
+
+For the optional GUI:
+
+```sh
+cmake -S . -B build-omm -DCMAKE_BUILD_TYPE=Debug -DOM_BUILD_WXGUI=ON
+cmake --build build-omm --parallel --target openmodman-wx
+```
+
+Build directories matching `build*/` and Python caches are ignored. Run the same fixture suite on Windows and Linux before calling a slice cross-platform.
+
+## Verification
+
+Direct sandbox verification on 2026-12-27 used clean build directories, `g++ -std=c++17 -Wall -Wextra -Wpedantic` for OMM/C++ and `gcc -std=gnu11` for minizip-ng, with `MZ_ZIP_NO_CRYPTO` and `MZ_ZIP_NO_ENCRYPTION`. All 10 temporary-fixture groups passed in normal and ASan/UBSan builds with leak detection: version/package identity, string/path conversion, filesystem/error formatting, archive roundtrip, corruption rejection, compression availability, canonical hashes, strict persisted numbers, path collisions, and legacy XML roundtrip. Final review added null-output, legacy-parser, and stale-collision regressions; they failed before their fixes and pass afterward. An independent reviewer reproduced the frozen hash vectors and found no blocking issues.
+
+The normal build emitted the existing minizip-ng `mz_os_posix.c:92` unused-parameter warning. The sanitizer build also emitted GCC `std::regex` `-Wmaybe-uninitialized` warnings from standard-library headers; no runtime sanitizer finding occurred. Scoped whitespace checks passed. The sandbox's injected older `libstdc++` must be removed from `LD_LIBRARY_PATH` to run directly built binaries.
+
+Earlier host verification on 2026-12-27 used GNU 14.2.0 with `OM_ENABLE_ZSTD=OFF`: CTest passed 1/1 (`omm_port_tests`) and covered deflate and LZMA, but predated the three foundation groups. The user subsequently reported “Everything green” for the foundation host commands; exact output was not supplied in this session, so later cleanup still requires a fresh host run.
+
+`OmModPack.cpp` contains updated capacity arguments at all five in-repository memory-extraction call sites, but its direct syntax check is blocked by the existing Win32-only include chain. It is not part of `omm_core` and has not been compiled or linked in the sandbox or reported host build. No Windows, full OMM domain, LZMA2/XZ, Zstandard, wxWidgets, or GUI result is claimed. Rerun the fresh host commands after cleanup and record their observed results here.

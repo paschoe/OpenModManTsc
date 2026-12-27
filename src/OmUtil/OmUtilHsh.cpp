@@ -12,191 +12,114 @@
   GNU General Public License for more details.
 
   You should have received a copy of the GNU General Public License
-  along with Open Mod Manager. If not, see <http://www.gnu.org/licenses/>.
+  along with Open Mod Manager.  If not, see <http://www.gnu.org/licenses/>.
 */
-#include "OmBase.h"           //< string, vector, Om_alloc, OM_MAX_PATH, etc.
-#include <random>
-#include <ctime>
+/*
+  Portable implementation of the existing Open Mod Manager hash interface.
+*/
+#include "OmUtilHsh.h"
 
-#include "OmBaseWin.h"        //< WinAPI
-
-#include "xxhash/xxh3.h"
+#include "OmUtilPort.h"
+#include "xxhash/xxhash.h"
 #include "md5/md5.h"
 
-static std::mt19937                             __rnd_generator(time(0));
-static std::uniform_int_distribution<uint8_t>   __rnd_uint8dist(0, 255);
+#ifdef _WIN32
+#include "OmBaseWin.h"
+#endif
 
-#define READ_BUF_SIZE 524288
+#include <algorithm>
+#include <array>
+#include <ctime>
+#include <fstream>
+#include <random>
+#include <vector>
 
-/// \brief Swap bytes
-///
-/// Swap bytes order in 32 bits value, to convert endianes.
-///
-/// \param[in]  num : input 32 value to swap bytes.
-///
-/// \return Swapped bytes version of the input value
-///
-inline static uint32_t __bytes_swap(uint32_t num)
+namespace
 {
-  return  ((num >> 24) & 0xff) |
-          ((num <<  8) & 0xff0000) |
-          ((num >>  8) & 0xff00) |
-          ((num << 24) & 0xff000000);
-}
+const wchar_t hexDigits[] = L"0123456789abcdef";
 
-/// \brief Hexadecimal digits
-///
-/// Static translation string to convert integer value to hexadecimal digit.
-///
-static const wchar_t __hex_digit[] = L"0123456789abcdef";
-
-/// \brief Little-endian bytes to hexadecimal
-///
-/// Translate the given data buffers to its hexadecimal
-/// string representation in little-endian way.
-///
-/// \param[out] hex   : String to be set as hexadecimal representation.
-/// \param[in]  data  : Data to translate.
-/// \param[in]  size  : Data size in bytes.
-///
-static inline void __bytes_to_hex_be(OmWString* dest, const uint8_t* data, size_t size)
+bool decodeCodepoints(const OmWString& input, std::vector<char32_t>* output)
 {
-  dest->clear();
-  uint8_t c;
-  size_t i = size;
-  while(i--) {
-    c = data[i];
-    dest->push_back(__hex_digit[(c >> 4) & 0x0F]);
-    dest->push_back(__hex_digit[(c)      & 0x0F]);
-  }
-}
-
-/// \brief big-endian bytes to hexadecimal
-///
-/// Translate the given data buffers to its hexadecimal
-/// string representation in big-endian way.
-///
-/// \param[out] dest  : String to be set as hexadecimal representation.
-/// \param[in]  data  : Data to translate.
-/// \param[in]  size  : Data size in bytes.
-///
-static inline void __bytes_to_hex_le(OmWString* dest, const uint8_t* data, size_t size)
-{
-  dest->clear();
-  for(size_t i = 0; i < size; ++i) {
-    uint8_t c = data[i];
-    dest->push_back(__hex_digit[(c >> 4) & 0x0F]);
-    dest->push_back(__hex_digit[(c)      & 0x0F]);
-  }
-}
-
-/// \brief big-endian hexadecimal to uint64
-///
-/// Translate the given hexadecimal number string to 64 bits
-/// unsigned integer value.
-///
-/// \param[in] str  : Hexadecimal number null-terminated string to be parsed.
-///
-/// \return 64 bits unsigned integer value
-///
-static inline uint64_t __hex_to_uint64(const wchar_t* str)
-{
-  uint64_t u64 = 0;
-
-  unsigned char c;
-
-  while(*str != '\0') {
-
-    c = *str++;
-
-    if(c >= '0' && c <= '9') {
-      c -= '0';
-    } else if(c >= 'a' && c <= 'z') {
-      c -= ('a' - 10);
-    } else if(c >= 'A' && c <= 'Z') {
-      c -= ('A' - 10);
-    } else {
-      break;
+  output->clear();
+  output->reserve(input.size());
+  for(size_t i = 0; i < input.size(); ++i) {
+    uint32_t codepoint = static_cast<uint32_t>(input[i]);
+    if(sizeof(wchar_t) == 2 && codepoint >= 0xD800 && codepoint <= 0xDBFF) {
+      if(i + 1 >= input.size())
+        return false;
+      const uint32_t low = static_cast<uint32_t>(input[++i]);
+      if(low < 0xDC00 || low > 0xDFFF)
+        return false;
+      codepoint = 0x10000 + ((codepoint - 0xD800) << 10) + (low - 0xDC00);
+    } else if(codepoint >= 0xD800 && codepoint <= 0xDFFF) {
+      return false;
     }
-
-    u64 *= 16;
-    u64 += c;
+    if(codepoint > 0x10FFFF)
+      return false;
+    output->push_back(codepoint);
   }
-
-  return u64;
+  return true;
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
-void Om_bytesToStrBe(OmWString* dest, const uint8_t* data, size_t size)
+bool wideToUtf16Le(const OmWString& input, std::vector<uint8_t>* output)
 {
-  __bytes_to_hex_be(dest, data, size);
-}
-
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
-void Om_bytesToStrLe(OmWString* dest, const uint8_t* data, size_t size)
-{
-  __bytes_to_hex_le(dest, data, size);
-}
-
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
-uint64_t Om_strToUint64(const OmWString& str) {
-  return __hex_to_uint64(str.data());
-}
-
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
-uint64_t Om_strToUint64(const wchar_t* str) {
-  return __hex_to_uint64(str);
-}
-
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
-OmWString Om_uint64ToStr(uint64_t num)
-{
-  OmWString dest;
-  uint8_t c, b = 64;
-  while(b) {
-    b -= 8;
-    c = (uint8_t)((num >> b) & 0xFF);
-    dest.push_back(__hex_digit[(c >> 4) & 0x0F]);
-    dest.push_back(__hex_digit[(c)      & 0x0F]);
+  std::vector<char32_t> codepoints;
+  if(!decodeCodepoints(input, &codepoints))
+    return false;
+  output->clear();
+  output->reserve(codepoints.size() * 2);
+  for(const char32_t codepoint : codepoints) {
+    if(codepoint > 0xFFFF) {
+      const char32_t supplementary = codepoint - 0x10000;
+      const uint16_t units[] = {
+        static_cast<uint16_t>(0xD800 + (supplementary >> 10)),
+        static_cast<uint16_t>(0xDC00 + (supplementary & 0x3FF))
+      };
+      for(const uint16_t unit : units) {
+        output->push_back(static_cast<uint8_t>(unit & 0xFF));
+        output->push_back(static_cast<uint8_t>(unit >> 8));
+      }
+    } else {
+      output->push_back(static_cast<uint8_t>(codepoint & 0xFF));
+      output->push_back(static_cast<uint8_t>(codepoint >> 8));
+    }
   }
-  return dest;
+  return true;
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
-void Om_uint64ToStr(OmWString* dest, uint64_t num)
+void bytesToHex(OmWString* output, const uint8_t* data, size_t size, bool reverse)
 {
-  dest->clear();
-  uint8_t c, b = 64;
-  while(b) {
-    b -= 8;
-    c = (uint8_t)((num >> b) & 0xFF);
-    dest->push_back(__hex_digit[(c >> 4) & 0x0F]);
-    dest->push_back(__hex_digit[(c)      & 0x0F]);
+  output->clear();
+  output->reserve(size * 2);
+  for(size_t i = 0; i < size; ++i) {
+    const uint8_t value = data[reverse ? size - i - 1 : i];
+    output->push_back(hexDigits[value >> 4]);
+    output->push_back(hexDigits[value & 0x0F]);
   }
 }
 
-/// \brief CRC64 table.
-///
-/// CRC64 table for fast CRC calculation.
-///
+int hexDigit(wchar_t value)
+{
+  if(value >= L'0' && value <= L'9')
+    return value - L'0';
+  if(value >= L'a' && value <= L'f')
+    return value - L'a' + 10;
+  if(value >= L'A' && value <= L'F')
+    return value - L'A' + 10;
+  return -1;
+}
+
+int legacyHexDigit(wchar_t value)
+{
+  if(value >= L'0' && value <= L'9')
+    return value - L'0';
+  if(value >= L'a' && value <= L'z')
+    return value - L'a' + 10;
+  if(value >= L'A' && value <= L'Z')
+    return value - L'A' + 10;
+  return -1;
+}
+
 static const uint64_t crc64_tab[256] = {
     UINT64_C(0x0000000000000000), UINT64_C(0x7ad870c830358979),
     UINT64_C(0xf5b0e190606b12f2), UINT64_C(0x8f689158505e9b8b),
@@ -328,406 +251,422 @@ static const uint64_t crc64_tab[256] = {
     UINT64_C(0x536fa08fdfd90e51), UINT64_C(0x29b7d047efec8728),
 };
 
-
-/// \brief Calculate CRC64.
-///
-/// Calculates and return the CRC64 value of the specified data chunk.
-///
-/// \param[in]  crc     : seed value for computation. 0 or (u64)~0 for a new CRC
-///                       calculation, or the previous crc64 value if computing
-///                       incrementally.
-/// \param[in]  s       :  pointer to data chunk over which CRC64 is run.
-/// \param[in]  l       :  data chunk size in bytes.
-///
-/// \return Converted 64 bits integer value.
-///
-static uint64_t __CRC64(uint64_t crc, const unsigned char *s, uint64_t l)
+uint64_t crc64(const void* data, size_t size)
 {
-  uint64_t j;
-  for (j = 0; j < l; ++j) {
-      uint8_t byte = s[j];
-      crc = crc64_tab[(uint8_t)crc ^ byte] ^ (crc >> 8);
-  }
-  return crc;
+  const auto* bytes = static_cast<const unsigned char*>(data);
+  uint64_t result = 0;
+  for(size_t i = 0; i < size; ++i)
+    result = crc64_tab[static_cast<uint8_t>(result) ^ bytes[i]] ^ (result >> 8);
+  return result;
 }
 
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
-uint64_t Om_getCRC64(const void* data, size_t size)
+struct Xxh3Digest
 {
-  return __CRC64(0, (unsigned char*)data, size);
-}
+  XXH3_state_t* state;
 
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
-uint64_t Om_getCRC64(const OmWString& str)
-{
-  return __CRC64(0, (unsigned char*)str.c_str(), str.size()*sizeof(wchar_t));
-}
-
-/// \brief Generate file XXHash3 digest (checksum)
-///
-/// Generate file digest (checksum) string using XXHash3 64 bits digest
-/// algorithm
-///
-/// \param[out] xxh   : Pointer to uint64_t that receive hash value.
-/// \param[in]  hFile : File handle to generate digest from.
-///
-/// \return True if operation succeed, false if file open error.
-///
-static inline bool __XXHash3_file_digest(uint64_t* xxh, const HANDLE hFile)
-{
-  DWORD rb;
-
-  XXH3_state_t xxhst;
-  XXH3_64bits_reset(&xxhst);
-
-  uint8_t read_buf[READ_BUF_SIZE];
-
-  SetFilePointer(hFile, 0, 0, FILE_BEGIN);
-
-  while(ReadFile(hFile, read_buf, READ_BUF_SIZE, &rb, nullptr)) {
-
-    if(rb == 0)
-      break;
-
-    XXH3_64bits_update(&xxhst, read_buf, rb);
+  Xxh3Digest() : state(XXH3_createState())
+  {
+    if(state)
+      XXH3_64bits_reset(state);
   }
 
-  *xxh = XXH3_64bits_digest(&xxhst);
+  Xxh3Digest(const Xxh3Digest&) = delete;
+  Xxh3Digest& operator=(const Xxh3Digest&) = delete;
 
-  return true;
-}
+  ~Xxh3Digest()
+  {
+    XXH3_freeState(state);
+  }
+};
 
-/// \brief Generate file XXHash3 digest (checksum)
-///
-/// Generate file digest (checksum) string using XXHash3 64 bits digest
-/// algorithm
-///
-/// \param[out] xxh   : Pointer to uint64_t that receive hash value.
-/// \param[in]  path  : Path to file to generate digest from.
-///
-/// \return True if operation succeed, false if file open error.
-///
-static inline bool __XXHash3_file_digest(uint64_t* xxh, const OmWString& path)
+bool xxh3File(uint64_t* result, const OmWString& path)
 {
-  HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-
-  if(hFile == INVALID_HANDLE_VALUE)
+  std::ifstream input(OmPort::toPath(path), std::ios::binary);
+  Xxh3Digest digest;
+  if(!input || !digest.state)
     return false;
-
-  DWORD rb;
-
-  XXH3_state_t xxhst;
-  XXH3_64bits_reset(&xxhst);
-
-  uint8_t read_buf[READ_BUF_SIZE];
-
-  while(ReadFile(hFile, read_buf, READ_BUF_SIZE, &rb, nullptr)) {
-
-    if(rb == 0)
-      break;
-
-    XXH3_64bits_update(&xxhst, read_buf, rb);
+  std::array<uint8_t, 64 * 1024> buffer{};
+  while(input) {
+    input.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
+    const std::streamsize count = input.gcount();
+    if(count > 0)
+      XXH3_64bits_update(digest.state, buffer.data(), static_cast<size_t>(count));
   }
-
-  CloseHandle(hFile);
-
-  *xxh = XXH3_64bits_digest(&xxhst);
-
+  if(!input.eof())
+    return false;
+  *result = XXH3_64bits_digest(digest.state);
   return true;
 }
 
+bool md5File(uint8_t* result, const OmWString& path)
+{
+  std::ifstream input(OmPort::toPath(path), std::ios::binary);
+  if(!input)
+    return false;
+  MD5_CTX context;
+  MD5_Init(&context);
+  std::array<uint8_t, 64 * 1024> buffer{};
+  while(input) {
+    input.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
+    const std::streamsize count = input.gcount();
+    if(count > 0)
+      MD5_Update(&context, buffer.data(), static_cast<unsigned>(count));
+  }
+  if(!input.eof())
+    return false;
+  MD5_Final(result, &context);
+  return true;
+}
+}
 
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
+void Om_bytesToStrBe(OmWString* dest, const uint8_t* data, size_t size)
+{
+  bytesToHex(dest, data, size, true);
+}
+
+void Om_bytesToStrLe(OmWString* dest, const uint8_t* data, size_t size)
+{
+  bytesToHex(dest, data, size, false);
+}
+
+OmWString Om_uint64ToStr(uint64_t num)
+{
+  OmWString result;
+  Om_uint64ToStr(&result, num);
+  return result;
+}
+
+void Om_uint64ToStr(OmWString* str, uint64_t num)
+{
+  str->clear();
+  str->reserve(16);
+  for(int shift = 60; shift >= 0; shift -= 4)
+    str->push_back(hexDigits[(num >> shift) & 0x0F]);
+}
+
+bool Om_parseUint64(uint64_t* result, const OmWString& str, unsigned base)
+{
+  if(!result || (base != 10 && base != 16) || str.empty())
+    return false;
+  uint64_t value = 0;
+  for(const wchar_t character : str) {
+    const int digit = base == 10
+      ? (character >= L'0' && character <= L'9' ? character - L'0' : -1)
+      : hexDigit(character);
+    if(digit < 0 || static_cast<unsigned>(digit) >= base)
+      return false;
+    if(value > (UINT64_MAX - static_cast<unsigned>(digit)) / base)
+      return false;
+    value = value * base + static_cast<unsigned>(digit);
+  }
+  *result = value;
+  return true;
+}
+
+bool Om_parseUint64(uint64_t* result, const wchar_t* str, unsigned base)
+{
+  return str && Om_parseUint64(result, OmWString(str), base);
+}
+
+bool Om_parseHash64(uint64_t* result, const OmWString& str)
+{
+  return str.size() == 16 && Om_parseUint64(result, str, 16);
+}
+
+bool Om_parseChecksum(const OmWString& str, size_t digits)
+{
+  if((digits != 16 && digits != 32) || str.size() != digits)
+    return false;
+  for(const wchar_t character : str) {
+    if(hexDigit(character) < 0)
+      return false;
+  }
+  return true;
+}
+
+uint64_t Om_strToUint64(const OmWString& str)
+{
+  uint64_t result = 0;
+  for(const wchar_t character : str) {
+    const int digit = legacyHexDigit(character);
+    if(digit < 0)
+      break;
+    result = result * 16 + static_cast<unsigned>(digit);
+  }
+  return result;
+}
+
+uint64_t Om_strToUint64(const wchar_t* str)
+{
+  return str ? Om_strToUint64(OmWString(str)) : 0;
+}
+
 uint64_t Om_getXXHash3(const void* data, size_t size)
 {
   return XXH3_64bits(data, size);
 }
 
+bool Om_getXXHash3(uint64_t* result, const OmWString& str)
+{
+  std::vector<uint8_t> bytes;
+  if(!result || !wideToUtf16Le(str, &bytes))
+    return false;
+  *result = XXH3_64bits(bytes.data(), bytes.size());
+  return true;
+}
 
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 uint64_t Om_getXXHash3(const OmWString& str)
 {
-  return XXH3_64bits(str.data(), str.size() * sizeof(wchar_t));
+  uint64_t result = 0;
+  Om_getXXHash3(&result, str);
+  return result;
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 bool Om_getXXHdigest(uint64_t* xxh, const OmWString& path)
 {
-  return __XXHash3_file_digest(xxh, path);
+  if(!xxh)
+    return false;
+#ifdef _WIN32
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+    FILE_ATTRIBUTE_NORMAL, nullptr);
+  if(file == INVALID_HANDLE_VALUE)
+    return false;
+  XXH3_state_t* state = XXH3_createState();
+  if(!state) {
+    CloseHandle(file);
+    return false;
+  }
+  XXH3_64bits_reset(state);
+  std::array<uint8_t, 64 * 1024> buffer{};
+  DWORD count = 0;
+  bool valid = true;
+  for(;;) {
+    if(!ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr)) {
+      valid = false;
+      break;
+    }
+    if(count == 0)
+      break;
+    XXH3_64bits_update(state, buffer.data(), count);
+  }
+  CloseHandle(file);
+  if(!valid) {
+    XXH3_freeState(state);
+    return false;
+  }
+  *xxh = XXH3_64bits_digest(state);
+  XXH3_freeState(state);
+  return true;
+#else
+  return xxh3File(xxh, path);
+#endif
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 OmWString Om_getXXHsum(const OmWString& path)
 {
-  uint64_t xxh;
-
-  OmWString str;
-
-  if(__XXHash3_file_digest(&xxh, path)) {
-    __bytes_to_hex_be(&str, reinterpret_cast<const uint8_t*>(&xxh), 8);
-  }
-
-  return str;
+  OmWString result;
+  Om_getXXHsum(&result, path);
+  return result;
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 bool Om_getXXHsum(OmWString* pstr, const OmWString& path)
 {
-  uint64_t xxh;
-
-  if(!__XXHash3_file_digest(&xxh, path))
+  uint64_t digest = 0;
+  if(!pstr || !Om_getXXHdigest(&digest, path))
     return false;
-
-  __bytes_to_hex_be(pstr, reinterpret_cast<const uint8_t*>(&xxh), 8);
-
+  uint8_t bytes[8];
+  for(unsigned i = 0; i < 8; ++i)
+    bytes[i] = static_cast<uint8_t>(digest >> (i * 8));
+  Om_bytesToStrBe(pstr, bytes, 8);
   return true;
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 bool Om_cmpXXHsum(const OmWString& path, const OmWString& str)
 {
-  uint64_t xxh_l, xxh_r;
-
-  if(!__XXHash3_file_digest(&xxh_l, path))
-    return false;
-
-  xxh_r = __hex_to_uint64(str.data());
-
-  return (xxh_l == xxh_r);
+  uint64_t expected = 0;
+  uint64_t actual = 0;
+  return Om_parseHash64(&expected, str) && Om_getXXHdigest(&actual, path) && expected == actual;
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
+#ifdef _WIN32
 bool Om_cmpXXHsum(void* hFile, const OmWString& str)
 {
-  uint64_t xxh_l, xxh_r;
-
-  if(!__XXHash3_file_digest(&xxh_l, static_cast<HANDLE>(hFile)))
+  uint64_t expected = 0;
+  if(!Om_parseHash64(&expected, str))
     return false;
-
-  xxh_r = __hex_to_uint64(str.data());
-
-  return (xxh_l == xxh_r);
-}
-
-/// \brief Generate file MD5 digest (checksum)
-///
-/// Generate file digest (checksum) using MD5 digest algorithm
-///
-/// \param[out] md5   : 16 bytes buffer that receive digest result.
-/// \param[in]  hFile : File handle to generate digest from.
-///
-/// \return True if operation succeed, false if file open error.
-///
-static inline bool __MD5_file_digest(uint8_t* md5, const HANDLE hFile)
-{
-  DWORD rb;
-
-  MD5_CTX md5ct;
-  MD5_Init(&md5ct);
-
-  uint8_t read_buf[READ_BUF_SIZE];
-
-  SetFilePointer(hFile, 0, 0, FILE_BEGIN);
-
-  while(ReadFile(hFile, read_buf, READ_BUF_SIZE, &rb, nullptr)) {
-
-    if(rb == 0)
-      break;
-
-    MD5_Update(&md5ct, read_buf, rb);
-  }
-
-  MD5_Final(md5, &md5ct);
-
-  return true;
-}
-
-
-/// \brief Generate file MD5 digest (checksum)
-///
-/// Generate file digest (checksum) using MD5 digest algorithm
-///
-/// \param[out] md5   : 16 bytes buffer that receive digest result.
-/// \param[in]  path  : Path to file to generate digest from.
-///
-/// \return True if operation succeed, false if file open error.
-///
-static inline bool __MD5_file_digest(uint8_t* md5, const OmWString& path)
-{
-  HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-
-  if(hFile == INVALID_HANDLE_VALUE)
+  XXH3_state_t* state = XXH3_createState();
+  if(!state)
     return false;
-
-  DWORD rb;
-
-  MD5_CTX md5ct;
-  MD5_Init(&md5ct);
-
-  uint8_t read_buf[READ_BUF_SIZE];
-
-  while(ReadFile(hFile, read_buf, READ_BUF_SIZE, &rb, nullptr)) {
-
-    if(rb == 0)
-      break;
-
-    MD5_Update(&md5ct, read_buf, rb);
+  XXH3_64bits_reset(state);
+  if(!hFile || (SetFilePointer(static_cast<HANDLE>(hFile), 0, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR)) {
+    XXH3_freeState(state);
+    return false;
   }
-
-  MD5_Final(md5, &md5ct);
-
-  CloseHandle(hFile);
-
-  return true;
+  std::array<uint8_t, 64 * 1024> buffer{};
+  DWORD count = 0;
+  bool valid = true;
+  for(;;) {
+    if(!ReadFile(static_cast<HANDLE>(hFile), buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr)) {
+      valid = false;
+      break;
+    }
+    if(count == 0)
+      break;
+    XXH3_64bits_update(state, buffer.data(), count);
+  }
+  const uint64_t actual = XXH3_64bits_digest(state);
+  XXH3_freeState(state);
+  return valid && expected == actual;
 }
+#endif
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 bool Om_getMD5digest(uint8_t* md5, const OmWString& path)
 {
-  return __MD5_file_digest(md5, path);
+  if(!md5)
+    return false;
+#ifdef _WIN32
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+    FILE_ATTRIBUTE_NORMAL, nullptr);
+  if(file == INVALID_HANDLE_VALUE)
+    return false;
+  MD5_CTX context;
+  MD5_Init(&context);
+  std::array<uint8_t, 64 * 1024> buffer{};
+  DWORD count = 0;
+  bool valid = true;
+  for(;;) {
+    if(!ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr)) {
+      valid = false;
+      break;
+    }
+    if(count == 0)
+      break;
+    MD5_Update(&context, buffer.data(), count);
+  }
+  CloseHandle(file);
+  if(!valid)
+    return false;
+  MD5_Final(md5, &context);
+  return true;
+#else
+  return md5File(md5, path);
+#endif
 }
 
+#ifdef _WIN32
+bool Om_getMD5digest(uint8_t* md5, void* hFile)
+{
+  if(!md5)
+    return false;
+  if(!hFile || (SetFilePointer(static_cast<HANDLE>(hFile), 0, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR))
+    return false;
+  MD5_CTX context;
+  MD5_Init(&context);
+  std::array<uint8_t, 64 * 1024> buffer{};
+  DWORD count = 0;
+  while(ReadFile(static_cast<HANDLE>(hFile), buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr)) {
+    if(count == 0) {
+      MD5_Final(md5, &context);
+      return true;
+    }
+    MD5_Update(&context, buffer.data(), count);
+  }
+  return false;
+}
+#endif
 
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 OmWString Om_getMD5sum(const OmWString& path)
 {
-  uint8_t md5[16] = {};
-
-  OmWString str;
-
-  if(__MD5_file_digest(md5, path)) {
-    __bytes_to_hex_le(&str, md5, 16);
-  }
-
-  return str;
+  OmWString result;
+  Om_getMD5sum(&result, path);
+  return result;
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 bool Om_getMD5sum(OmWString* pstr, const OmWString& path)
 {
-  uint8_t md5[16] = {};
-
-  if(!__MD5_file_digest(md5, path))
+  uint8_t digest[16];
+  if(!pstr || !Om_getMD5digest(digest, path))
     return false;
-
-  __bytes_to_hex_le(pstr, md5, 16);
-
+  Om_bytesToStrLe(pstr, digest, 16);
   return true;
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 bool Om_cmpMD5sum(const OmWString& path, const OmWString& str)
 {
-  uint8_t md5[16] = {};
-
-  if(!__MD5_file_digest(md5, path))
+  if(!Om_parseChecksum(str, 32))
     return false;
-
-  OmWString ctrl;
-
-  __bytes_to_hex_le(&ctrl, md5, 16);
-
-  return (str == ctrl);
+  uint8_t digest[16];
+  if(!Om_getMD5digest(digest, path))
+    return false;
+  OmWString actual;
+  Om_bytesToStrLe(&actual, digest, 16);
+  for(size_t i = 0; i < str.size(); ++i) {
+    if(hexDigit(str[i]) != hexDigit(actual[i]))
+      return false;
+  }
+  return true;
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
+#ifdef _WIN32
 bool Om_cmpMD5sum(void* hFile, const OmWString& str)
 {
-  uint8_t md5[16] = {};
-
-  if(!__MD5_file_digest(md5, static_cast<HANDLE>(hFile)))
+  if(!Om_parseChecksum(str, 32))
     return false;
+  uint8_t digest[16];
+  if(!Om_getMD5digest(digest, hFile))
+    return false;
+  OmWString actual;
+  Om_bytesToStrLe(&actual, digest, 16);
+  for(size_t i = 0; i < str.size(); ++i) {
+    if(hexDigit(str[i]) != hexDigit(actual[i]))
+      return false;
+  }
+  return true;
+}
+#endif
 
-  OmWString ctrl;
-
-  __bytes_to_hex_le(&ctrl, md5, 16);
-
-  return (str == ctrl);
+uint64_t Om_getCRC64(const void* data, size_t size)
+{
+  return crc64(data, size);
 }
 
+bool Om_getCRC64(uint64_t* result, const OmWString& str)
+{
+  std::vector<uint8_t> bytes;
+  if(!result || !wideToUtf16Le(str, &bytes))
+    return false;
+  *result = crc64(bytes.data(), bytes.size());
+  return true;
+}
 
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
+uint64_t Om_getCRC64(const OmWString& str)
+{
+  uint64_t result = 0;
+  Om_getCRC64(&result, str);
+  return result;
+}
+
 void Om_getRandBytes(uint8_t* dest, size_t size)
 {
-  for(size_t i = 0; i < size; ++i) {
-    dest[i] = __rnd_uint8dist(__rnd_generator);
-  }
+  static std::mt19937 generator(static_cast<unsigned>(time(nullptr)));
+  static std::uniform_int_distribution<unsigned> distribution(0, 255);
+  for(size_t i = 0; i < size; ++i)
+    dest[i] = static_cast<uint8_t>(distribution(generator));
 }
 
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 OmWString Om_genUUID()
 {
   uint8_t uuid[16];
-
-  // Generate random bytes sequence
-  for(unsigned i = 0; i < 16; ++i) {
-    uuid[i] = __rnd_uint8dist(__rnd_generator);
+  Om_getRandBytes(uuid, 16);
+  uuid[6] = (uuid[6] & 0x0F) | 0x40;
+  uuid[8] = (uuid[8] & 0x3F) | 0x80;
+  OmWString result(L"xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx");
+  size_t source = 0;
+  for(size_t i = 0; i < result.size(); ++i) {
+    if(result[i] == L'-')
+      continue;
+    result[i] = hexDigits[uuid[source] >> 4];
+    result[++i] = hexDigits[uuid[source++] & 0x0F];
   }
-
-  uuid[6] = (uuid[6] & 0x0F) | 0x40; //< Set version 4
-  uuid[8] = (uuid[8] & 0x3F) | 0x80; //< Set DCE variant
-
-  // Create formated UUID string from random sequence
-  OmWString str(L"xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx");
-
-  unsigned u = 0;
-  unsigned c = 0;
-
-  while(c < 36) {
-
-    if(str[c] == L'-') {
-      ++c; continue;
-    }
-
-    str[c] = __hex_digit[uuid[u] >>  4]; ++c;
-    str[c] = __hex_digit[uuid[u] & 0xf]; ++c;
-
-    ++u;
-  }
-
-  return str;
+  return result;
 }

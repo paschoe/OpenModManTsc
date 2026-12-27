@@ -16,6 +16,7 @@
 */
 #include <algorithm>          //< std::replace
 #include <ctime>              //< time()
+#include <limits>             //< std::numeric_limits
 
 #include "minizip-ng/mz.h"
 #include "minizip-ng/mz_os.h"
@@ -27,10 +28,17 @@
 #include "minizip-ng/mz_zip.h"
 #include "minizip-ng/mz_zip_rw.h"
 
+#ifdef _WIN32
 #include "OmBaseWin.h"        //< WinAPI
 #include "OmUtilWin.h"
+#else
+#include <chrono>
+#include <cstring>
+#include <thread>
+#endif
 #include "OmUtilStr.h"
 #include "OmUtilFs.h"
+#include "OmUtilErr.h"
 
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmArchive.h"
@@ -101,7 +109,7 @@ OmArchive::OmArchive():
   _stat(0)
 {
   // create zip base architecture
-  this->_zctx = calloc(1, sizeof(zip_context_t));
+  this->_zctx = new zip_context_t{};
 }
 
 
@@ -113,7 +121,8 @@ OmArchive::~OmArchive()
   this->close();
 
   if(this->_zctx != nullptr) {
-    free(this->_zctx);
+    delete static_cast<zip_context_t*>(this->_zctx);
+    this->_zctx = nullptr;
   }
 }
 
@@ -260,22 +269,36 @@ bool OmArchive::read(const OmWString& path)
   }
 
   // allocate local zip central directory mirror
-  mz_zip_get_number_entry(zctx->zip_hnd, &this->_zent_size);
-
-  this->_zent = Om_alloc(this->_zent_size * sizeof(zip_entry_t));
-  if(!this->_zent) {
+  mz_err = mz_zip_get_number_entry(zctx->zip_hnd, &this->_zent_size);
+  if(mz_err != MZ_OK || this->_zent_size > std::numeric_limits<size_t>::max() / sizeof(zip_entry_t)) {
     this->close();
-    zctx->mz_err = MZ_MEM_ERROR; zctx->ws_err = L"mirror central-directory error";
+    zctx->mz_err = (mz_err == MZ_OK) ? MZ_FORMAT_ERROR : mz_err;
+    zctx->ws_err = L"mirror central-directory error";
     return false;
   }
 
-  Om_memset(this->_zent, 0, this->_zent_size * sizeof(zip_entry_t));
+  if(this->_zent_size > 0) {
+    this->_zent = Om_alloc(this->_zent_size * sizeof(zip_entry_t));
+    if(!this->_zent) {
+      this->close();
+      zctx->mz_err = MZ_MEM_ERROR; zctx->ws_err = L"mirror central-directory error";
+      return false;
+    }
+
+    Om_memset(this->_zent, 0, this->_zent_size * sizeof(zip_entry_t));
+  }
 
   zip_entry_t* zent = static_cast<zip_entry_t*>(this->_zent);
+  uint64_t entry_count = 0;
 
   mz_zip_file *file_info = nullptr;
 
   do {
+    if(entry_count >= this->_zent_size) {
+      mz_err = MZ_FORMAT_ERROR;
+      break;
+    }
+    ++entry_count;
     mz_err = mz_zip_entry_get_info(zctx->zip_hnd, &file_info);
     if(mz_err != MZ_OK) break;
 
@@ -283,11 +306,16 @@ bool OmArchive::read(const OmWString& path)
     zent->method = file_info->compression_method;
     zent->is_dir = (mz_zip_entry_is_dir(zctx->zip_hnd) == MZ_OK);
     zent->file_size = file_info->uncompressed_size;
-    // convert filename UTF-8 to UTF-16
-    MultiByteToWideChar(CP_UTF8, 0, file_info->filename, -1, zent->file_path, OM_MAX_PATH);
-    // replace slash by back-slash
-    for(size_t i = 0; zent->file_path[i] != 0; ++i)
-      if(zent->file_path[i] == L'/') zent->file_path[i] = L'\\';
+    // convert filename UTF-8 to the platform-native OMM path representation
+    OmWString entry_path;
+    Om_fromZipCDR(&entry_path, file_info->filename);
+    if(entry_path.size() >= OM_MAX_PATH) {
+      this->close();
+      zctx->mz_err = MZ_PARAM_ERROR; zctx->ws_err = L"entry path too long";
+      return false;
+    }
+    std::copy(entry_path.begin(), entry_path.end(), zent->file_path);
+    zent->file_path[entry_path.size()] = L'\0';
 
     // next entry
     zent++;
@@ -301,9 +329,10 @@ bool OmArchive::read(const OmWString& path)
 
   } while(mz_err == MZ_OK);
 
-  if(mz_err != MZ_OK && mz_err != MZ_END_OF_LIST) {
+  if((mz_err != MZ_OK && mz_err != MZ_END_OF_LIST) || entry_count != this->_zent_size) {
     this->close();
-    zctx->mz_err = mz_err;  zctx->ws_err = L"central directory walk error";
+    zctx->mz_err = (mz_err == MZ_OK || mz_err == MZ_END_OF_LIST) ? MZ_FORMAT_ERROR : mz_err;
+    zctx->ws_err = L"central directory walk error";
     return false;
   }
 
@@ -372,12 +401,14 @@ bool OmArchive::entrySave(size_t i, const OmWString& dst, Om_progressCb progress
 
   if(this->_stat & ZIP_READER) {
 
-    // TODO: remove this once most people migrated to this new version
-    if(i > this->_zent_size)
-      return true; //< fail silently
+    if(i >= this->_zent_size)
+      return false;
 
     zip_context_t* zctx = static_cast<zip_context_t*>(this->_zctx);
     zip_entry_t* zent = static_cast<zip_entry_t*>(this->_zent);
+
+    if(mz_zip_entry_is_open(zctx->zip_hnd) == MZ_OK)
+      mz_zip_entry_close(zctx->zip_hnd);
 
     mz_err = mz_zip_goto_entry(zctx->zip_hnd, zent[i].offset);
     if(mz_err != MZ_OK) {
@@ -388,6 +419,10 @@ bool OmArchive::entrySave(size_t i, const OmWString& dst, Om_progressCb progress
     // get zipped file info
     mz_zip_file *file_info = nullptr;
     mz_err = mz_zip_entry_get_info(zctx->zip_hnd, &file_info);
+    if(mz_err != MZ_OK) {
+      zctx->mz_err = mz_err; zctx->ws_err = L"entry info error";
+      return false;
+    }
 
     // check whether zip entry is a directory
     if( (mz_zip_entry_is_dir(zctx->zip_hnd) == MZ_OK) &&
@@ -396,7 +431,7 @@ bool OmArchive::entrySave(size_t i, const OmWString& dst, Om_progressCb progress
       if(!Om_isDir(dst)) {
         // we simply create directory
         mz_err = Om_dirCreateRecursive(dst);
-        if(mz_err != ERROR_SUCCESS) {
+        if(mz_err != 0) {
           zctx->mz_err = mz_err;  zctx->ws_err = L"create directory error";
           return false;
         }
@@ -413,7 +448,7 @@ bool OmArchive::entrySave(size_t i, const OmWString& dst, Om_progressCb progress
     if(!Om_isDir(dst_dir)) {
       // we simply create directory
       mz_err = Om_dirCreateRecursive(dst_dir);
-      if(mz_err != ERROR_SUCCESS) {
+      if(mz_err != 0) {
         zctx->mz_err = mz_err;  zctx->ws_err = L"create directory error";
         return false;
       }
@@ -439,11 +474,14 @@ bool OmArchive::entrySave(size_t i, const OmWString& dst, Om_progressCb progress
 
       if(mz_err != MZ_OK) {
         zctx->mz_err = mz_err;  zctx->ws_err = L"entry read open error";
+        mz_stream_close(stream);
+        mz_stream_delete(&stream);
         return false;
       }
 
       int32_t wb = 0;
       int32_t rb = 0;
+      uint64_t total_wb = 0;
 
       // Write data to stream until done
       while(mz_err == MZ_OK) {
@@ -454,6 +492,7 @@ bool OmArchive::entrySave(size_t i, const OmWString& dst, Om_progressCb progress
               mz_err = MZ_WRITE_ERROR;
               break;
             }
+            total_wb += static_cast<uint64_t>(wb);
         } else if(rb < 0) {
           mz_err = rb;
           break;
@@ -462,14 +501,21 @@ bool OmArchive::entrySave(size_t i, const OmWString& dst, Om_progressCb progress
           break;
         }
         if(progress_cb) {
-          progress_cb(user_ptr, file_info->uncompressed_size, wb, reinterpret_cast<uint64_t>(zent[i].file_path));
+          progress_cb(user_ptr, file_info->uncompressed_size, total_wb, reinterpret_cast<uint64_t>(zent[i].file_path));
         }
       }
-      mz_zip_entry_close(zctx->zip_hnd);
+      if((mz_err == MZ_OK || mz_err == MZ_END_OF_STREAM) &&
+        total_wb != static_cast<uint64_t>(file_info->uncompressed_size))
+        mz_err = MZ_FORMAT_ERROR;
+      const int32_t close_err = mz_zip_entry_close(zctx->zip_hnd);
+      if(mz_err == MZ_OK || mz_err == MZ_END_OF_STREAM)
+        mz_err = close_err;
     }
 
-    mz_stream_close(stream);
+    const int32_t stream_close_err = mz_stream_close(stream);
     mz_stream_delete(&stream);
+    if(mz_err == MZ_OK || mz_err == MZ_END_OF_STREAM)
+      mz_err = stream_close_err;
 
     if(mz_err != MZ_OK && mz_err != MZ_END_OF_STREAM ) {
       zctx->mz_err = mz_err; zctx->ws_err = L"file stream error";
@@ -486,7 +532,7 @@ bool OmArchive::entrySave(size_t i, const OmWString& dst, Om_progressCb progress
       file_info->external_fa, MZ_VERSION_MADEBY_HOST_SYSTEM, &target_attrib);
 
     if(err_attrib == MZ_OK)
-      mz_os_set_file_attribs(utf8_dst.c_str(), file_info->external_fa);
+      mz_os_set_file_attribs(utf8_dst.c_str(), target_attrib);
 
     return true;
   }
@@ -514,18 +560,20 @@ bool OmArchive::entrySave(const OmWString& entry, const OmWString& dst, Om_progr
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-bool OmArchive::entrySave(size_t i, void* buffer, Om_progressCb progress_cb, void* user_ptr) const
+bool OmArchive::entrySave(size_t i, void* buffer, uint64_t capacity, Om_progressCb progress_cb, void* user_ptr) const
 {
   int32_t mz_err;
 
   if(this->_stat & ZIP_READER) {
 
-    // TODO: remove this once most people migrated to this new version
-    if(i > this->_zent_size)
-      return true; //< fail silently
+    if(i >= this->_zent_size)
+      return false;
 
     zip_context_t* zctx = static_cast<zip_context_t*>(this->_zctx);
     zip_entry_t* zent = static_cast<zip_entry_t*>(this->_zent);
+
+    if(mz_zip_entry_is_open(zctx->zip_hnd) == MZ_OK)
+      mz_zip_entry_close(zctx->zip_hnd);
 
     mz_err = mz_zip_goto_entry(zctx->zip_hnd, zent[i].offset);
     if(mz_err != MZ_OK) {
@@ -536,9 +584,17 @@ bool OmArchive::entrySave(size_t i, void* buffer, Om_progressCb progress_cb, voi
     // get zipped file info
     mz_zip_file *file_info = nullptr;
     mz_err = mz_zip_entry_get_info(zctx->zip_hnd, &file_info);
+    if(mz_err != MZ_OK) {
+      zctx->mz_err = mz_err; zctx->ws_err = L"entry info error";
+      return false;
+    }
 
     if(file_info->uncompressed_size > INT32_MAX) {
       zctx->mz_err = MZ_PARAM_ERROR;  zctx->ws_err = L"file too large";
+      return false;
+    }
+    if(!buffer || file_info->uncompressed_size < 0 || capacity < static_cast<uint64_t>(file_info->uncompressed_size)) {
+      zctx->mz_err = MZ_BUF_ERROR; zctx->ws_err = L"destination buffer too small";
       return false;
     }
 
@@ -561,11 +617,13 @@ bool OmArchive::entrySave(size_t i, void* buffer, Om_progressCb progress_cb, voi
 
       if(mz_err != MZ_OK) {
         zctx->mz_err = mz_err;  zctx->ws_err = L"entry read open error";
+        mz_stream_mem_delete(&stream);
         return false;
       }
 
       int32_t wb = 0;
       int32_t rb = 0;
+      uint64_t total_wb = 0;
 
       // Write data to stream until done
       while(mz_err == MZ_OK) {
@@ -576,6 +634,7 @@ bool OmArchive::entrySave(size_t i, void* buffer, Om_progressCb progress_cb, voi
               mz_err = MZ_WRITE_ERROR;
               break;
             }
+            total_wb += static_cast<uint64_t>(wb);
         } else if(rb < 0) {
           mz_err = rb;
           break;
@@ -585,11 +644,16 @@ bool OmArchive::entrySave(size_t i, void* buffer, Om_progressCb progress_cb, voi
         }
 
         if(progress_cb) {
-          progress_cb(user_ptr, file_info->uncompressed_size, wb, reinterpret_cast<uint64_t>(zent[i].file_path));
+          progress_cb(user_ptr, file_info->uncompressed_size, total_wb, reinterpret_cast<uint64_t>(zent[i].file_path));
         }
       }
 
-      mz_zip_entry_close(zctx->zip_hnd);
+      if((mz_err == MZ_OK || mz_err == MZ_END_OF_STREAM) &&
+        total_wb != static_cast<uint64_t>(file_info->uncompressed_size))
+        mz_err = MZ_FORMAT_ERROR;
+      const int32_t close_err = mz_zip_entry_close(zctx->zip_hnd);
+      if(mz_err == MZ_OK || mz_err == MZ_END_OF_STREAM)
+        mz_err = close_err;
     }
 
     mz_stream_mem_delete(&stream);
@@ -615,6 +679,33 @@ bool OmArchive::write(const OmWString& path, int32_t method, int32_t level)
   this->close();
 
   zip_context_t* zctx = static_cast<zip_context_t*>(this->_zctx);
+
+  switch(method) {
+  case OM_METHOD_STORE:
+    break;
+  case OM_METHOD_DEFLATE:
+#ifndef HAVE_ZLIB
+    zctx->mz_err = MZ_SUPPORT_ERROR; zctx->ws_err = L"deflate support is disabled";
+    return false;
+#endif
+    break;
+  case OM_METHOD_LZMA:
+  case OM_METHOD_LZMA2:
+#ifndef HAVE_LZMA
+    zctx->mz_err = MZ_SUPPORT_ERROR; zctx->ws_err = L"LZMA support is disabled";
+    return false;
+#endif
+    break;
+  case OM_METHOD_ZSTD:
+#ifndef HAVE_ZSTD
+    zctx->mz_err = MZ_SUPPORT_ERROR; zctx->ws_err = L"Zstandard support is disabled";
+    return false;
+#endif
+    break;
+  default:
+    zctx->mz_err = MZ_PARAM_ERROR; zctx->ws_err = L"unknown compression method";
+    return false;
+  }
 
   // let be it a writer
   this->_stat = ZIP_WRITER;
@@ -661,7 +752,7 @@ bool OmArchive::write(const OmWString& path, int32_t method, int32_t level)
   if(!Om_isDir(path_dir)) {
     // we simply create directory
     mz_err = Om_dirCreateRecursive(path_dir);
-    if(mz_err != ERROR_SUCCESS) {
+    if(mz_err != 0) {
       zctx->mz_err = mz_err;  zctx->ws_err = L"create directory error";
       return false;
     }
@@ -721,7 +812,18 @@ bool OmArchive::entryAdd(const OmWString& src, const OmWString& dst, Om_progress
     file_info.uncompressed_size = mz_os_get_file_size(utf8_src.c_str());
     file_info.flag = MZ_ZIP_FLAG_UTF8;
     mz_os_get_file_date(utf8_src.c_str(), &file_info.modified_date, &file_info.accessed_date, &file_info.creation_date);
-    mz_os_get_file_attribs(utf8_src.c_str(), &file_info.external_fa);
+
+    uint32_t src_attrib = 0;
+    mz_os_get_file_attribs(utf8_src.c_str(), &src_attrib);
+
+#if MZ_VERSION_MADEBY_HOST_SYSTEM == MZ_HOST_SYSTEM_MSDOS || MZ_VERSION_MADEBY_HOST_SYSTEM == MZ_HOST_SYSTEM_WINDOWS_NTFS
+    file_info.external_fa = src_attrib;
+#else
+    uint32_t dos_attrib = 0;
+    if(mz_zip_attrib_convert(MZ_VERSION_MADEBY_HOST_SYSTEM, src_attrib, MZ_HOST_SYSTEM_MSDOS, &dos_attrib) == MZ_OK)
+      file_info.external_fa = dos_attrib;
+    file_info.external_fa |= (src_attrib << 16);
+#endif
 
     void *stream = nullptr;
 
@@ -734,8 +836,10 @@ bool OmArchive::entryAdd(const OmWString& src, const OmWString& dst, Om_progress
       }
 
       mz_err = mz_stream_os_open(stream, utf8_src.c_str(), MZ_OPEN_MODE_READ);
-      if(!stream) {
-        zctx->mz_err = MZ_MEM_ERROR;  zctx->ws_err = L"stream open error";
+      if(mz_err != MZ_OK) {
+        zctx->mz_err = mz_err; zctx->ws_err = L"stream open error";
+        mz_stream_close(stream);
+        mz_stream_delete(&stream);
         return false;
       }
     }
@@ -778,7 +882,11 @@ bool OmArchive::entryAdd(const OmWString& src, const OmWString& dst, Om_progress
         }
 
         #ifdef DEBUG
+        #ifdef _WIN32
         Sleep(20); //< for debug
+        #else
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        #endif
         #endif
 
       }
@@ -836,11 +944,15 @@ bool OmArchive::entryAdd(const void* data, uint64_t size, const OmWString& dst, 
     file_info.accessed_date = time_now;
 
     // by convention, null size mean directory entry
-    if(size > 0) {
-      file_info.external_fa = 0x80; // FILE_ATTRIBUTE_NORMAL
-    } else {
-      file_info.external_fa = 0x10; // FILE_ATTRIBUTE_DIRECTORY
-    }
+#if MZ_VERSION_MADEBY_HOST_SYSTEM == MZ_HOST_SYSTEM_MSDOS || MZ_VERSION_MADEBY_HOST_SYSTEM == MZ_HOST_SYSTEM_WINDOWS_NTFS
+    file_info.external_fa = size > 0 ? 0x80 : 0x10;
+#else
+    const uint32_t posix_attrib = size > 0 ? 0100666 : 0040777; // S_IFREG/S_IFDIR with rw/rwx permissions
+    uint32_t dos_attrib = 0;
+    if(mz_zip_attrib_convert(MZ_VERSION_MADEBY_HOST_SYSTEM, posix_attrib, MZ_HOST_SYSTEM_MSDOS, &dos_attrib) == MZ_OK)
+      file_info.external_fa = dos_attrib;
+    file_info.external_fa |= (posix_attrib << 16);
+#endif
 
     // Create a memory stream backed by our buffer and add from it
     void *stream = nullptr;
@@ -897,7 +1009,11 @@ bool OmArchive::entryAdd(const void* data, uint64_t size, const OmWString& dst, 
         }
 
         #ifdef DEBUG
+        #ifdef _WIN32
         Sleep(20); //< for debug
+        #else
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        #endif
         #endif
       }
     }
@@ -928,13 +1044,16 @@ bool OmArchive::entryAdd(const void* data, uint64_t size, const OmWString& dst, 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-uint32_t OmArchive::entryLocate(const OmWString& entry) const
+int32_t OmArchive::entryLocate(const OmWString& entry) const
 {
-  zip_entry_t* zent = static_cast<zip_entry_t*>(this->_zent);
+  if(!(this->_stat & ZIP_READER))
+    return -1;
+
+  const zip_entry_t* zent = static_cast<const zip_entry_t*>(this->_zent);
 
   for(size_t i = 0; i < this->_zent_size; ++i) {
     if(Om_namesMatches(zent[i].file_path, entry))
-      return i;
+      return static_cast<int32_t>(i);
   }
 
   return -1;
@@ -948,6 +1067,7 @@ bool OmArchive::close()
 {
   int32_t mz_err = MZ_OK;
 
+  this->_zent_size = 0;
   if(this->_zent) {
     Om_free(this->_zent);
     this->_zent = nullptr;

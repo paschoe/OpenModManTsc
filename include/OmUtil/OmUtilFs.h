@@ -339,6 +339,7 @@ time_t Om_itemTime(const OmWString& path);
 ///
 int Om_moveToTrash(const OmWString& path);
 
+#ifdef _WIN32
 /// \brief Read into directory access mask
 ///
 /// Access mask for directory read/traverse content
@@ -368,6 +369,15 @@ int Om_moveToTrash(const OmWString& path);
 /// Access mask for file write/append data
 ///
 #define OM_ACCESS_FILE_WRITE   (FILE_WRITE_DATA|FILE_APPEND_DATA|FILE_WRITE_ATTRIBUTES)
+#else
+// Access masks are Win32-specific. Portable callers must use path-based
+// operations until a native access-check adapter is available.
+#define OM_ACCESS_DIR_READ     0u
+#define OM_ACCESS_DIR_WRITE    0u
+#define OM_ACCESS_FILE_EXEC    0u
+#define OM_ACCESS_FILE_READ    0u
+#define OM_ACCESS_FILE_WRITE   0u
+#endif
 
 /// \brief check file or directory permission
 ///

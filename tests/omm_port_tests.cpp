@@ -1,0 +1,744 @@
+#include "OmBaseApp.h"
+#include "OmArchive.h"
+#include "OmUtil/OmUtilErr.h"
+#include "OmUtil/OmUtilFs.h"
+#include "OmUtil/OmUtilHsh.h"
+#include "OmUtil/OmUtilPkg.h"
+#include "OmUtil/OmUtilStr.h"
+#include "OmVersion.h"
+#include "OmXmlConf.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+#include <climits>
+#ifndef _WIN32
+#include <cerrno>
+#include <sys/stat.h>
+#endif
+
+namespace
+{
+namespace fs = std::filesystem;
+
+class TempDirectory
+{
+public:
+  TempDirectory()
+  {
+    static unsigned counter = 0;
+    const auto ticks = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+    path_ = fs::temp_directory_path() / ("omm-port-tests-" + std::to_string(ticks) + "-" + std::to_string(counter++));
+    fs::create_directories(path_);
+  }
+
+  ~TempDirectory()
+  {
+    std::error_code error;
+    fs::remove_all(path_, error);
+  }
+
+  fs::path path(const std::string& relative = "") const
+  {
+    return relative.empty() ? path_ : path_ / fs::u8path(relative);
+  }
+
+private:
+  fs::path path_;
+};
+
+void expect(bool condition, const std::string& message)
+{
+  if(!condition)
+    throw std::runtime_error(message);
+}
+
+OmWString widePath(const fs::path& path)
+{
+#ifdef _WIN32
+  return path.wstring();
+#else
+  return Om_toUTF16(path.u8string());
+#endif
+}
+
+OmWString nativePath(const wchar_t* left, const wchar_t* right)
+{
+#ifdef _WIN32
+  OmWString nativeLeft(left);
+  OmWString nativeRight(right);
+  for(wchar_t& value : nativeLeft) {
+    if(value == L'/')
+      value = L'\\';
+  }
+  for(wchar_t& value : nativeRight) {
+    if(value == L'/')
+      value = L'\\';
+  }
+  return Om_concatPaths(nativeLeft, nativeRight);
+#else
+  return Om_concatPaths(left, right);
+#endif
+}
+
+std::string readFile(const fs::path& path)
+{
+  std::ifstream input(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+void writeFile(const fs::path& path, const std::string& content)
+{
+  std::ofstream output(path, std::ios::binary);
+  output.write(content.data(), static_cast<std::streamsize>(content.size()));
+  expect(output.good(), "OMM test fixture could not be written");
+}
+
+uint16_t readU16(const std::string& data, std::size_t offset)
+{
+  expect(offset + 2 <= data.size(), "OMM test fixture uint16 offset is out of bounds");
+  const auto* bytes = reinterpret_cast<const unsigned char*>(data.data() + offset);
+  return static_cast<uint16_t>(bytes[0] | (bytes[1] << 8));
+}
+
+uint32_t readU32(const std::string& data, std::size_t offset)
+{
+  expect(offset + 4 <= data.size(), "OMM test fixture uint32 offset is out of bounds");
+  const auto* bytes = reinterpret_cast<const unsigned char*>(data.data() + offset);
+  return static_cast<uint32_t>(bytes[0]) |
+    (static_cast<uint32_t>(bytes[1]) << 8) |
+    (static_cast<uint32_t>(bytes[2]) << 16) |
+    (static_cast<uint32_t>(bytes[3]) << 24);
+}
+
+void writeU32(std::string& data, std::size_t offset, uint32_t value)
+{
+  expect(offset + 4 <= data.size(), "OMM test fixture uint32 write offset is out of bounds");
+  for(unsigned index = 0; index < 4; ++index)
+    data[offset + index] = static_cast<char>((value >> (index * 8)) & 0xFF);
+}
+
+void writeU16(std::string& data, std::size_t offset, uint16_t value)
+{
+  expect(offset + 2 <= data.size(), "OMM test fixture uint16 write offset is out of bounds");
+  data[offset] = static_cast<char>(value & 0xFF);
+  data[offset + 1] = static_cast<char>((value >> 8) & 0xFF);
+}
+
+std::size_t findSignature(const std::string& data, const char signature[4])
+{
+  const std::size_t offset = data.find(std::string(signature, 4));
+  expect(offset != std::string::npos, "OMM test fixture ZIP signature is missing");
+  return offset;
+}
+
+void testVersionAndPackageIdentity()
+{
+  const OmVersion version(L"1.2.3");
+  expect(version.valid() && version.major() == 1 && version.minor() == 2 && version.revis() == 3,
+    "OmVersion did not parse its public version interface");
+  expect(version.asString() == L"1.2.3", "OmVersion did not preserve its version string");
+  expect(version < OmVersion(L"1.10.0"), "OmVersion numeric comparison failed");
+  expect(version.match(L"1.*"), "OmVersion wildcard match failed");
+  expect(!version.match(L"2.*"), "OmVersion wildcard rejected the wrong major version");
+
+  OmWString core;
+  OmWString vers;
+  OmWString name;
+  expect(Om_parseModIdent(L"Koeblitzer_Bergland v2.1", &core, &vers, &name),
+    "OMM package identity version was not detected");
+  expect(core == L"Koeblitzer_Bergland" && vers == L"2.1" && name == L"Koeblitzer Bergland",
+    "OMM package identity parsing changed");
+
+  OmWString iden;
+#ifdef _WIN32
+  const OmWString packagePath = L"Assets\\Route_Pack v1.2.ozp";
+#else
+  const OmWString packagePath = L"Assets/Route_Pack v1.2.ozp";
+#endif
+  expect(Om_parseModFilename(packagePath, &iden, &core, &vers, &name),
+    "OMM package filename version was not detected");
+  expect(iden == L"Route_Pack v1.2" && core == L"Route_Pack" && vers == L"1.2",
+    "OMM package filename parsing did not accept its native path separator");
+}
+
+void testStringConversionAndPaths()
+{
+  const std::string utf8 = std::string("K") + "\xC3\xB6" + "blitzer " + "\xF0\x9F\x9A\x82";
+  const OmWString wide = Om_toUTF16(utf8);
+  expect(Om_toUTF8(wide) == utf8, "OMM UTF-8/wide-string roundtrip failed");
+
+  OmWString wideBuffer;
+  expect(Om_toUTF16(&wideBuffer, utf8) == wide.size() && wideBuffer == wide,
+    "OMM UTF-16 output interface disagrees with its return-value interface");
+  OmCString utf8Buffer;
+  expect(Om_toUTF8(&utf8Buffer, wide) == utf8.size() && utf8Buffer == utf8,
+    "OMM UTF-8 output interface disagrees with its return-value interface");
+
+#ifdef _WIN32
+  const OmWString path = L"Assets\\Route\\file.bin";
+  const OmWString directory = L"Assets\\Route";
+  expect(Om_concatPaths(L"C:\\omm", L"Assets\\Route") == L"C:\\omm\\Assets\\Route",
+    "OMM path concatenation did not use the Windows separator");
+#else
+  const OmWString path = L"Assets/Route/file.bin";
+  const OmWString directory = L"Assets/Route";
+  expect(Om_concatPaths(L"/tmp/omm", L"Assets/Route") == L"/tmp/omm/Assets/Route",
+    "OMM path concatenation did not use the Linux separator");
+  expect(Om_concatPaths(L"/tmp/omm", L"\\Backup") == L"/tmp/omm/Backup",
+    "OMM legacy path suffix was not adapted to Linux");
+#endif
+  expect(Om_getFilePart(path) == L"file.bin", "OMM file-part parsing failed");
+  expect(Om_getDirPart(path) == directory, "OMM directory-part parsing failed");
+  expect(Om_getNamePart(path) == L"file", "OMM name-part parsing failed");
+
+  OmWString invalid;
+  invalid = L"unchanged";
+  expect(Om_toUTF16(&invalid, "bad\xC3\x28") == 0 && invalid.empty(),
+    "OMM UTF-8 decoder accepted an invalid sequence or retained stale output");
+#if WCHAR_MAX <= 0xFFFF
+  expect(Om_toUTF8(OmWString(1, static_cast<wchar_t>(0xD800))).empty(),
+    "OMM UTF-8 encoder accepted an unpaired surrogate");
+#endif
+}
+
+void testFilesystemInterface()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+  const OmWString nested = nativePath(root.c_str(), L"Assets/Route");
+  expect(Om_dirCreateRecursive(nested) == 0 && Om_isDir(nested), "OMM recursive directory creation failed");
+
+  const OmWString source = Om_concatPaths(nested, L"route.bin");
+  const OmWString target = Om_concatPaths(root, L"copy.bin");
+  {
+    std::ofstream output(fs::path(temp.path("Assets/Route/route.bin")), std::ios::binary);
+    output << "route";
+  }
+  expect(Om_isFile(source) && Om_pathExists(source), "OMM file detection failed");
+  expect(Om_itemSize(source) == 5, "OMM file size failed");
+  expect(Om_fileCopy(source, target, true) == 0 && Om_isFile(target), "OMM file copy failed");
+  expect(Om_loadPlainText(target) == "route", "OMM plain-text loading failed");
+
+  OmWStringArray files;
+  Om_lsFileRecursive(&files, root, false, true);
+  expect(files.size() == 2, "OMM recursive file listing failed");
+  expect(Om_fileMove(target, Om_concatPaths(root, L"moved.bin")) == 0, "OMM file move failed");
+  expect(Om_fileDelete(Om_concatPaths(root, L"moved.bin")) == 0, "OMM file deletion failed");
+  expect(Om_dirDeleteRecursive(nativePath(root.c_str(), L"Assets")) == 0, "OMM recursive directory deletion failed");
+  expect(!Om_pathExists(nativePath(root.c_str(), L"Assets")), "OMM recursive deletion left the directory behind");
+#ifndef _WIN32
+  const OmWString unsupported = Om_concatPaths(root, L"unsupported.bin");
+  expect(Om_moveToTrash(unsupported) != 0 && Om_pathExists(unsupported) == false,
+    "OMM trash fallback did not fail explicitly");
+  expect(!Om_checkAccess(root, OM_ACCESS_DIR_READ), "OMM access mask reported unsupported access as granted");
+  expect(Om_getErrorStr(0) == L"Success", "OMM success error formatting failed");
+  expect(!Om_getErrorStr(ENOENT).empty() && Om_getErrorStr(ENOENT) != L"Success",
+    "OMM POSIX error formatting failed");
+#endif
+}
+
+void testArchiveRoundtrip()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+  const OmWString archivePath = Om_concatPaths(root, Om_toUTF16(std::string("route-\xC3\xA4.ozp")));
+  const OmCString payload("route payload\n");
+#ifdef _WIN32
+  const OmWString entryPath = Om_toUTF16(std::string("Assets\\Rout\xC3\xA4\\route.bin"));
+#else
+  const OmWString entryPath = Om_toUTF16(std::string("Assets/Rout\xC3\xA4/route.bin"));
+#endif
+  OmCString zipEntry;
+  Om_toZipCDR(&zipEntry, entryPath);
+  expect(zipEntry == std::string("Assets/Rout\xC3\xA4/route.bin"),
+    "OMM ZIP entry conversion did not produce a slash-separated UTF-8 path");
+  OmWString decodedEntry;
+  Om_fromZipCDR(&decodedEntry, zipEntry.c_str());
+  expect(decodedEntry == entryPath, "OMM ZIP entry conversion did not restore the native path");
+
+  OmArchive writer;
+  expect(writer.entryLocate(entryPath) == -1,
+    "OMM archive entry lookup succeeded before an archive was opened");
+  expect(writer.write(archivePath, OM_METHOD_STORE, OM_LEVEL_NONE), "OMM archive creation failed");
+  expect(writer.entryAdd(payload.data(), payload.size(), entryPath), "OMM archive memory entry creation failed");
+  expect(writer.close(), "OMM archive finalization failed");
+
+  OmArchive reader;
+  expect(reader.read(archivePath), "OMM archive reading failed");
+  expect(reader.entryCount() == 1, "OMM archive entry count changed");
+  expect(Om_namesMatches(reader.entryPath(0), entryPath), "OMM archive UTF-8 entry path changed");
+  expect(reader.entrySize(0) == payload.size(), "OMM archive entry size changed");
+  expect(!reader.entryIsDir(0), "OMM archive file entry was reported as a directory");
+  expect(reader.entryMethod(0) == OM_METHOD_STORE, "OMM archive compression method changed");
+  expect(reader.entryLocate(entryPath) == 0, "OMM archive entry lookup failed");
+
+  std::vector<uint8_t> extracted(payload.size());
+  expect(reader.entrySave(0, extracted.data(), extracted.size()), "OMM archive memory extraction failed");
+  expect(std::string(extracted.begin(), extracted.end()) == payload, "OMM archive memory content changed");
+  std::vector<uint8_t> shortBuffer(payload.size() - 1, 0xA5);
+  expect(!reader.entrySave(0, shortBuffer.data(), shortBuffer.size()),
+    "OMM archive memory extraction accepted an undersized buffer");
+  expect(std::all_of(shortBuffer.begin(), shortBuffer.end(), [](uint8_t value) { return value == 0xA5; }),
+    "OMM archive memory extraction wrote to an undersized buffer");
+
+  const OmWString destination = nativePath(root.c_str(), L"extracted/route.bin");
+  expect(reader.entrySave(entryPath, destination), "OMM archive file extraction failed");
+  expect(readFile(temp.path("extracted/route.bin")) == payload, "OMM archive file content changed");
+#ifndef _WIN32
+  struct stat attributes = {};
+  expect(stat(temp.path("extracted/route.bin").c_str(), &attributes) == 0,
+    "OMM archive extracted file attributes could not be read");
+  expect((attributes.st_mode & S_IRUSR) != 0, "OMM archive extracted file is not readable by its owner");
+#endif
+
+  const fs::path sourcePath = temp.path("source.bin");
+  {
+    std::ofstream output(sourcePath, std::ios::binary);
+    output << payload;
+  }
+#ifndef _WIN32
+  expect(chmod(sourcePath.c_str(), 0640) == 0, "OMM archive fixture permissions could not be set");
+#endif
+#ifdef _WIN32
+  const OmWString fileEntryPath = L"Assets\\FromDisk\\route.bin";
+#else
+  const OmWString fileEntryPath = L"Assets/FromDisk/route.bin";
+#endif
+  OmArchive fileWriter;
+  expect(fileWriter.write(Om_concatPaths(root, L"from-disk.ozp"), OM_METHOD_STORE, OM_LEVEL_NONE),
+    "OMM file-sourced archive creation failed");
+  expect(fileWriter.entryAdd(widePath(sourcePath), fileEntryPath), "OMM file-sourced archive entry creation failed");
+  expect(fileWriter.close(), "OMM file-sourced archive finalization failed");
+
+  OmArchive fileReader;
+  expect(fileReader.read(Om_concatPaths(root, L"from-disk.ozp")), "OMM file-sourced archive reading failed");
+  const OmWString fileDestination = nativePath(root.c_str(), L"from-disk-output/route.bin");
+  expect(fileReader.entrySave(fileEntryPath, fileDestination), "OMM file-sourced archive extraction failed");
+  expect(readFile(temp.path("from-disk-output/route.bin")) == payload,
+    "OMM file-sourced archive content changed");
+#ifndef _WIN32
+  expect(stat(temp.path("from-disk-output/route.bin").c_str(), &attributes) == 0,
+    "OMM file-sourced extracted attributes could not be read");
+  expect((attributes.st_mode & 0777) == 0640, "OMM file-sourced archive permissions changed");
+#endif
+  expect(fileReader.close(), "OMM file-sourced archive reader close failed");
+  expect(reader.close(), "OMM archive reader close failed");
+  expect(reader.entryCount() == 0, "OMM archive close retained its entry count");
+  expect(reader.entryPath(0) == nullptr, "OMM archive close retained its entry mirror");
+  expect(!reader.entrySave(0, extracted.data(), extracted.size()),
+    "OMM archive extraction succeeded after close");
+  expect(!reader.lastErrorStr().empty(), "OMM archive error formatting failed after close");
+}
+
+void testArchiveRejectsCorruption()
+{
+  TempDirectory temp;
+  const fs::path archivePath = temp.path("corruption.ozp");
+  const OmCString payload("0123456789abcdef");
+  OmArchive writer;
+  expect(writer.write(widePath(archivePath), OM_METHOD_STORE, OM_LEVEL_NONE),
+    "OMM corruption fixture creation failed");
+  expect(writer.entryAdd(payload.data(), payload.size(), L"route.bin"),
+    "OMM corruption fixture entry creation failed");
+  expect(writer.close(), "OMM corruption fixture finalization failed");
+
+  const std::string valid = readFile(archivePath);
+  const std::size_t local = findSignature(valid, "PK\x03\x04");
+  const std::size_t central = findSignature(valid, "PK\x01\x02");
+  const std::size_t payloadOffset = local + 30 + readU16(valid, local + 26) + readU16(valid, local + 28);
+  expect(payloadOffset + payload.size() <= central, "OMM corruption fixture payload overlaps its central directory");
+  expect((readU16(valid, local + 6) & 0x08) != 0,
+    "OMM corruption fixture does not use a data descriptor");
+  expect(readU32(valid, central + 16) != 0, "OMM corruption fixture has an empty CRC");
+
+  std::string badCrc = valid;
+  writeU32(badCrc, central + 16, readU32(badCrc, central + 16) ^ 1);
+  const fs::path badCrcPath = temp.path("bad-crc.ozp");
+  writeFile(badCrcPath, badCrc);
+
+  OmArchive crcReader;
+  expect(crcReader.read(widePath(badCrcPath)), "OMM CRC fixture could not be read");
+  std::vector<uint8_t> extracted(payload.size(), 0xA5);
+  expect(!crcReader.entrySave(0, extracted.data(), extracted.size()),
+    "OMM memory extraction accepted a CRC mismatch");
+  expect(crcReader.lastErrorStr().find(L"CRC_ERROR") != OmWString::npos,
+    "OMM memory extraction did not report its CRC mismatch");
+  expect(!crcReader.entrySave(0, widePath(temp.path("bad-crc-output.bin"))),
+    "OMM file extraction accepted a CRC mismatch");
+  expect(crcReader.lastErrorStr().find(L"CRC_ERROR") != OmWString::npos,
+    "OMM file extraction did not report its CRC mismatch");
+  expect(crcReader.close(), "OMM CRC fixture reader close failed");
+
+  std::string truncated = valid;
+  truncated.erase(payloadOffset + 4, payload.size() - 4);
+  const fs::path truncatedPath = temp.path("truncated.ozp");
+  writeFile(truncatedPath, truncated);
+
+  OmArchive truncatedReader;
+  expect(truncatedReader.read(widePath(truncatedPath)), "OMM truncated fixture could not be read");
+  std::fill(extracted.begin(), extracted.end(), 0xA5);
+  expect(!truncatedReader.entrySave(0, extracted.data(), extracted.size()),
+    "OMM memory extraction accepted a truncated payload");
+  expect(!truncatedReader.entrySave(0, widePath(temp.path("truncated-output.bin"))),
+    "OMM file extraction accepted a truncated payload");
+  expect(truncatedReader.close(), "OMM truncated fixture reader close failed");
+
+  OmArchive missingDestination;
+  expect(missingDestination.read(widePath(archivePath)), "OMM destination-error fixture could not be read");
+  expect(fs::create_directory(temp.path("destination-directory")),
+    "OMM destination-error fixture directory creation failed");
+  expect(!missingDestination.entrySave(0, widePath(temp.path("destination-directory"))),
+    "OMM file extraction accepted a directory as its destination");
+  expect(missingDestination.close(), "OMM destination-error fixture reader close failed");
+
+  std::string excessiveCount = valid;
+  const std::size_t end = findSignature(excessiveCount, "PK\x05\x06");
+  writeU16(excessiveCount, end + 8, 2);
+  writeU16(excessiveCount, end + 10, 2);
+  const fs::path excessiveCountPath = temp.path("excessive-count.ozp");
+  writeFile(excessiveCountPath, excessiveCount);
+  OmArchive countReader;
+  expect(!countReader.read(widePath(excessiveCountPath)),
+    "OMM archive accepted an entry count larger than its central directory");
+  expect(countReader.entryCount() == 0, "OMM failed archive retained its entry count");
+  expect(countReader.close(), "OMM excessive-count fixture close failed");
+}
+
+void testArchiveCompressionAvailability()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+  const OmWString archivePath = Om_concatPaths(root, L"compression.ozp");
+  const OmCString payload("compression payload\n");
+  const OmWString entryPath = nativePath(L"Assets", L"Route/compressed.bin");
+
+  struct MethodFixture
+  {
+    int32_t method;
+    bool available;
+  };
+  const MethodFixture methods[] = {
+    {OM_METHOD_DEFLATE,
+#ifdef HAVE_ZLIB
+     true
+#else
+     false
+#endif
+    },
+    {OM_METHOD_LZMA,
+#ifdef HAVE_LZMA
+     true
+#else
+     false
+#endif
+    },
+    {OM_METHOD_ZSTD,
+#ifdef HAVE_ZSTD
+     true
+#else
+     false
+#endif
+    }
+  };
+
+  for(const MethodFixture& fixture : methods) {
+    OmArchive writer;
+    const bool opened = writer.write(archivePath, fixture.method, OM_LEVEL_FAST);
+    expect(opened == fixture.available, "OMM archive compression availability was reported incorrectly");
+    if(!fixture.available) {
+      expect(writer.lastErrorStr().find(L"support is disabled") != OmWString::npos,
+        "OMM archive disabled compression did not explain the failure");
+      continue;
+    }
+
+    expect(writer.entryAdd(payload.data(), payload.size(), entryPath),
+      "OMM archive compressed entry creation failed");
+    expect(writer.close(), "OMM archive compressed finalization failed");
+
+    OmArchive reader;
+    expect(reader.read(archivePath), "OMM archive compressed reading failed");
+    expect(reader.entryCount() == 1 && reader.entryMethod(0) == fixture.method,
+      "OMM archive compressed entry method changed");
+    std::vector<uint8_t> extracted(payload.size());
+    expect(reader.entrySave(0, extracted.data(), extracted.size()),
+      "OMM archive compressed memory extraction failed");
+    expect(std::string(extracted.begin(), extracted.end()) == payload,
+      "OMM archive compressed payload changed");
+    expect(reader.close(), "OMM archive compressed reader close failed");
+  }
+
+  OmArchive invalid;
+  expect(!invalid.write(archivePath, 12345, OM_LEVEL_FAST), "OMM archive accepted an unknown compression method");
+}
+
+OmWString utf16FromCodepoints(std::initializer_list<uint32_t> codepoints)
+{
+  OmWString result;
+  for(const uint32_t codepoint : codepoints) {
+    if(sizeof(wchar_t) == 2 && codepoint > 0xFFFF) {
+      const uint32_t supplementary = codepoint - 0x10000;
+      result.push_back(static_cast<wchar_t>(0xD800 + (supplementary >> 10)));
+      result.push_back(static_cast<wchar_t>(0xDC00 + (supplementary & 0x3FF)));
+    } else {
+      result.push_back(static_cast<wchar_t>(codepoint));
+    }
+  }
+  return result;
+}
+
+void testCanonicalHashVectors()
+{
+  struct WideVector
+  {
+    OmWString value;
+    uint64_t xxh3;
+    uint64_t crc64;
+  };
+  const WideVector vectors[] = {
+    {L"Route_Pack v1.2.ozp", UINT64_C(0x22f161b8bd2d56d2), UINT64_C(0x41bbdde707dc84bd)},
+    {utf16FromCodepoints({0x004B, 0x00F6, 0x0062, 0x006C, 0x0069, 0x0074, 0x007A, 0x0065, 0x0072, 0x002D, 0x0053, 0x0074, 0x0072, 0x0061, 0x00DF, 0x0065, 0x002E, 0x006F, 0x007A, 0x0070}),
+      UINT64_C(0xc29d646a79a1e3a6), UINT64_C(0xb7ca4f586cebfa19)},
+    {utf16FromCodepoints({0x0052, 0x006F, 0x0075, 0x0074, 0x0065, 0x002D, 0x1F682, 0x002E, 0x006F, 0x007A, 0x0070}),
+      UINT64_C(0xcc30861e231440e8), UINT64_C(0x186681a6a47194ca)}
+  };
+  for(const WideVector& vector : vectors) {
+    uint64_t xxh3 = 0;
+    uint64_t crc64 = 0;
+    expect(Om_getXXHash3(&xxh3, vector.value), "OMM wide XXH3 rejected a valid UTF-16 vector");
+    expect(Om_getCRC64(&crc64, vector.value), "OMM wide CRC64 rejected a valid UTF-16 vector");
+    expect(xxh3 == vector.xxh3, "OMM wide XXH3 does not match its frozen UTF-16LE vector");
+    expect(crc64 == vector.crc64, "OMM wide CRC64 does not match its frozen UTF-16LE vector");
+  }
+
+  expect(Om_getXXHash3(L"Route.bin") == UINT64_C(0x64ae90fa27eb89d8),
+    "OMM wide XXH3 changed the original filename case");
+  expect(Om_getXXHash3(L"route.bin") == UINT64_C(0x64134aa633b80d7a),
+    "OMM wide XXH3 unexpectedly folded filename case");
+  expect(Om_getXXHash3(L"Assets\\Route.bin") == UINT64_C(0x01f9bb8f196310e6) &&
+    Om_getXXHash3(L"Assets/Route.bin") == UINT64_C(0xd88a2f8fa97d5730),
+    "OMM wide XXH3 unexpectedly normalized path separators");
+  expect(Om_getXXHash3(Om_getFilePart(L"Assets\\Route.bin")) == Om_getXXHash3(L"Route.bin") &&
+    Om_getXXHash3(Om_getFilePart(L"Assets/Route.bin")) == Om_getXXHash3(L"Route.bin"),
+    "OMM filename extraction did not recognize both path separators");
+  expect(Om_getXXHash3(L"Route.bin") != Om_getXXHash3(L"route.bin") &&
+    Om_getXXHash3(L"Assets\\Route.bin") != Om_getXXHash3(L"Assets/Route.bin"),
+    "OMM wide XXH3 erased identity-significant case or separator differences");
+  expect(!Om_getXXHash3(nullptr, L"Route.bin") && !Om_getCRC64(nullptr, L"Route.bin"),
+    "OMM checked wide hashes accepted a null output");
+  expect(!Om_getXXHdigest(nullptr, L"Route.bin") && !Om_getMD5digest(nullptr, L"Route.bin"),
+    "OMM file digests accepted a null output");
+
+  const char raw[] = "abc";
+  expect(Om_getXXHash3(raw, 3) == UINT64_C(0x78af5f94892f3950) &&
+    Om_getCRC64(raw, 3) == UINT64_C(0x4431bb39b27363a7),
+    "OMM raw-byte hash vectors changed");
+
+  OmWString invalid;
+  invalid.push_back(static_cast<wchar_t>(0xD800));
+  uint64_t digest = 123;
+  expect(!Om_getXXHash3(&digest, invalid) && digest == 123,
+    "OMM wide XXH3 accepted unpaired UTF-16 or modified its output");
+  expect(!Om_getCRC64(&digest, invalid) && digest == 123,
+    "OMM wide CRC64 accepted unpaired UTF-16 or modified its output");
+#if WCHAR_MAX > 0xFFFF
+  invalid = OmWString(1, static_cast<wchar_t>(0x110000));
+  expect(!Om_getXXHash3(&digest, invalid), "OMM wide XXH3 accepted an invalid Unicode codepoint");
+#endif
+
+  TempDirectory temp;
+  const OmCString payload("route payload\n");
+  const fs::path filePath = temp.path("payload.bin");
+  writeFile(filePath, payload);
+  uint64_t fileDigest = 0;
+  expect(Om_getXXHdigest(&fileDigest, widePath(filePath)) && fileDigest == UINT64_C(0x95cef8eb49f2c0a4),
+    "OMM file-content XXH3 changed or failed");
+  OmWString checksum;
+  expect(Om_getXXHsum(&checksum, widePath(filePath)) && checksum == L"95cef8eb49f2c0a4",
+    "OMM file-content XXH3 checksum changed or failed");
+  expect(Om_cmpXXHsum(widePath(filePath), L"95CEF8EB49F2C0A4"),
+    "OMM file-content XXH3 comparison rejected uppercase hexadecimal");
+  expect(!Om_cmpXXHsum(widePath(filePath), L"95cef8eb49f2c0a4 trailing"),
+    "OMM file-content XXH3 comparison accepted trailing garbage");
+  expect(Om_getMD5sum(widePath(filePath)) == L"a7c3de1dbcc02a64311ab6f857fc7492",
+    "OMM file-content MD5 changed or failed");
+  expect(Om_cmpMD5sum(widePath(filePath), L"A7C3DE1DBCC02A64311AB6F857FC7492") &&
+    !Om_cmpMD5sum(widePath(filePath), L"a7c3de1dbcc02a64311ab6f857fc749g"),
+    "OMM file-content MD5 comparison did not enforce exact hexadecimal input");
+  expect(!Om_getXXHdigest(&fileDigest, widePath(temp.path("missing.bin"))),
+    "OMM file-content hashing accepted a missing file");
+}
+
+void testStrictPersistedNumbers()
+{
+  uint64_t value = 123;
+  expect(Om_parseUint64(&value, L"0123456789ABCDEF", 16) && value == UINT64_C(0x0123456789abcdef),
+    "OMM strict hexadecimal parsing rejected a valid value");
+  expect(Om_parseUint64(&value, L"18446744073709551615", 10) && value == UINT64_MAX,
+    "OMM strict decimal parsing rejected uint64 maximum");
+  expect(!Om_parseUint64(nullptr, L"1", 10) && !Om_parseUint64(&value, nullptr, 10) &&
+    !Om_parseHash64(nullptr, L"0123456789abcdef"),
+    "OMM strict numeric parsing accepted a null argument");
+  expect(Om_strToUint64(L"0123456789abcdef") == UINT64_C(0x0123456789abcdef) &&
+    Om_strToUint64(L"1g") == UINT64_C(0x20) && Om_strToUint64(L"1z") == UINT64_C(0x33) &&
+    Om_strToUint64(L"1!2") == 1,
+    "OMM legacy hexadecimal compatibility parsing changed");
+  const struct { const wchar_t* text; unsigned base; } invalid[] = {
+    {L"", 16}, {L" 1", 16}, {L"1 ", 16}, {L"+1", 16}, {L"-1", 16}, {L"1x", 16},
+    {L"0x10", 16}, {L"18446744073709551616", 10}, {L"fffffffffffffffff", 16},
+    {L"12", 8}, {L"12", 0}
+  };
+  for(const auto& fixture : invalid) {
+    value = 123;
+    expect(!Om_parseUint64(&value, fixture.text, fixture.base) && value == 123,
+      "OMM strict numeric parsing accepted malformed input or modified its output");
+  }
+  expect(Om_parseHash64(&value, L"0123456789ABCDEF") && value == UINT64_C(0x0123456789abcdef),
+    "OMM Backup hash parsing rejected 16 hexadecimal digits");
+  const wchar_t* invalidHashes[] = {L"", L"123", L"0123456789abcde", L"0123456789abcdef0", L"0123456789abcdeg", L"0123456789abcdef "};
+  for(const wchar_t* text : invalidHashes) {
+    value = 123;
+    expect(!Om_parseHash64(&value, text) && value == 123, "OMM Backup hash parsing accepted an invalid hash");
+  }
+  expect(Om_parseChecksum(L"95CEF8EB49F2C0A4", 16),
+    "OMM repository checksum parsing rejected a valid XXH3 checksum");
+  expect(!Om_parseChecksum(L"95cef8eb49f2c0a", 16) && !Om_parseChecksum(L"95cef8eb49f2c0a4", 32) &&
+    !Om_parseChecksum(L"900150983cd24fb0d6963f7d28e17f7g", 32),
+    "OMM repository checksum parsing accepted the wrong digest length or digits");
+
+  OmXmlConf xml;
+  expect(xml.parse(L"<Open_Mod_Manager_Preset><setup><install ident=\"Route v1\" hash=\"18446744073709551615\" bytes=\"42\" xxhsum=\"95cef8eb49f2c0a4\"/></setup></Open_Mod_Manager_Preset>", L"Open_Mod_Manager_Preset"),
+    "OMM valid numeric XML fixture did not parse");
+  const OmXmlNode install = xml.child(L"setup").child(L"install");
+  expect(install.attrAsUint64Checked(L"hash", &value) && value == UINT64_MAX,
+    "OMM checked XML decimal parsing rejected uint64 maximum");
+  expect(install.attrAsUint64Checked(L"bytes", &value) && value == 42,
+    "OMM checked XML decimal parsing rejected a repository size");
+  expect(install.attrAsUint64Checked(L"missing", &value) == false,
+    "OMM checked XML decimal parsing accepted a missing attribute");
+
+  const wchar_t* invalidValues[] = {L"", L" 1", L"1 ", L"+1", L"-1", L"1x", L"0x10", L"18446744073709551616", L"ffffffffffffffff"};
+  for(const wchar_t* invalidValue : invalidValues) {
+    OmXmlConf invalidXml;
+    const OmWString document = OmWString(L"<Open_Mod_Manager_Preset><setup><install hash=\"") + invalidValue + L"\"/></setup></Open_Mod_Manager_Preset>";
+    expect(invalidXml.parse(document, L"Open_Mod_Manager_Preset"), "OMM invalid numeric XML fixture was not well formed");
+    value = 123;
+    expect(!invalidXml.child(L"setup").child(L"install").attrAsUint64Checked(L"hash", &value) && value == 123,
+      "OMM checked XML decimal parsing accepted malformed, ambiguous, or out-of-range input");
+  }
+  expect(!install.attrAsUint64Checked(L"hash", nullptr),
+    "OMM checked XML decimal parsing accepted a null output");
+}
+
+void testPathCollisionDetection()
+{
+  expect(!Om_pathCollisionKey(nullptr, L"Assets/Route.bin") &&
+    !Om_findPathCollision(nullptr, L"Assets/Route.bin", L"assets/route.BIN"),
+    "OMM path collision helpers accepted a null output");
+
+  OmWString firstKey;
+  OmWString secondKey;
+  expect(Om_pathCollisionKey(&firstKey, L"Assets\\K\u00F6blitzer\\Route.bin") &&
+    Om_pathCollisionKey(&secondKey, L"assets/k\u00F6BLITZER/route.BIN") && firstKey == secondKey,
+    "OMM path collision keys did not fold case and separators deterministically");
+  expect(Om_pathCollisionKey(&firstKey, utf16FromCodepoints({0x0041, 0x10400, 0x002E, 0x0062, 0x0069, 0x006E})) &&
+    Om_pathCollisionKey(&secondKey, utf16FromCodepoints({0x0061, 0x10428, 0x002E, 0x0042, 0x0049, 0x004E})) && firstKey == secondKey,
+    "OMM path collision keys did not fold an astral Unicode pair");
+  expect(Om_pathCollisionKey(&firstKey, L"Assets/Route.bin") &&
+    Om_pathCollisionKey(&secondKey, L"Assets/Route.bin") && firstKey == secondKey,
+    "OMM path collision keys rejected an identical path");
+  expect(Om_pathCollisionKey(&firstKey, L"Assets/Route.bin") &&
+    Om_pathCollisionKey(&secondKey, L"Assets/Other.bin") && firstKey != secondKey,
+    "OMM path collision keys merged different paths");
+  expect(Om_pathCollisionKey(&firstKey, Om_toUTF16(std::string("Stra\xC3\x9F""e.bin"))) &&
+    Om_pathCollisionKey(&secondKey, L"strasse.bin") && firstKey != secondKey,
+    "OMM simple case folding unexpectedly became multi-character full folding");
+  expect(Om_pathCollisionKey(&firstKey, Om_toUTF16(std::string("\xC3\xA4.bin"))) &&
+    Om_pathCollisionKey(&secondKey, Om_toUTF16(std::string("a\xCC\x88.bin"))) && firstKey != secondKey,
+    "OMM path collision keys unexpectedly applied Unicode normalization");
+
+  OmWString invalid = OmWString(1, static_cast<wchar_t>(0xD800));
+  expect(!Om_pathCollisionKey(&firstKey, invalid) && firstKey.empty(),
+    "OMM path collision keys accepted invalid UTF-16 or retained stale output");
+
+  TempDirectory temp;
+  const fs::path firstPath = temp.path("Route.bin");
+  const fs::path secondPath = temp.path("route.BIN");
+  writeFile(firstPath, "first");
+  writeFile(secondPath, "second");
+  OmPathCollision collision;
+  expect(Om_findPathCollision(&collision, widePath(firstPath), widePath(secondPath)),
+    "OMM path collision validation missed case-variant fixture paths");
+  expect(collision.first == widePath(firstPath) && collision.second == widePath(secondPath),
+    "OMM path collision validation did not preserve both explicit original paths");
+  expect(readFile(firstPath) == "first" && readFile(secondPath) == "second",
+    "OMM path collision validation modified fixture files");
+  expect(!Om_findPathCollision(&collision, widePath(firstPath), widePath(firstPath)),
+    "OMM path collision validation rejected an identical path");
+  expect(collision.first.empty() && collision.second.empty(),
+    "OMM path collision validation retained stale paths after no collision");
+}
+
+void testLegacyXmlRoundtrip()
+{
+  TempDirectory temp;
+  const fs::path xmlPath = temp.path(std::string("hub-") + "\xC3\xA4" + ".omx");
+  const OmWString path = widePath(xmlPath);
+
+  OmXmlConf output(OM_XMAGIC_HUB);
+  output.addChild(L"uuid").setContent(L"{12345678-1234-1234-1234-123456789abc}");
+  output.addChild(L"title").setContent(Om_toUTF16(std::string("K") + "\xC3\xB6" + "blitzer"));
+  output.addChild(L"layout").setAttr(L"channels", 42);
+  expect(output.save(path), "OMM XML save failed for a UTF-8 path");
+
+  OmXmlConf input;
+  expect(input.load(path, OM_XMAGIC_HUB), "OMM XML load failed for a UTF-8 path");
+  expect(input.child(L"title").content() == OmWString(Om_toUTF16(std::string("K") + "\xC3\xB6" + "blitzer")),
+    "OMM XML Unicode content roundtrip failed");
+  expect(input.child(L"layout").attrAsInt(L"channels") == 42, "OMM XML attribute roundtrip failed");
+  expect(readFile(xmlPath).find("Open_Mod_Manager_Hub") != std::string::npos,
+    "OMM XML root signature changed");
+
+  OmXmlConf wrongRoot;
+  expect(!wrongRoot.load(path, OM_XMAGIC_CHN), "OMM XML accepted the wrong root signature");
+}
+}
+
+int main()
+{
+  const std::vector<std::pair<std::string, std::function<void()>>> tests = {
+    {"OMM version and package identity", testVersionAndPackageIdentity},
+    {"OMM string conversion and paths", testStringConversionAndPaths},
+    {"OMM filesystem interface", testFilesystemInterface},
+    {"OMM archive roundtrip", testArchiveRoundtrip},
+    {"OMM archive corruption rejection", testArchiveRejectsCorruption},
+    {"OMM archive compression availability", testArchiveCompressionAvailability},
+    {"OMM canonical hash vectors", testCanonicalHashVectors},
+    {"OMM strict persisted numbers", testStrictPersistedNumbers},
+    {"OMM path collision detection", testPathCollisionDetection},
+    {"OMM legacy XML roundtrip", testLegacyXmlRoundtrip}
+  };
+
+  std::size_t failures = 0;
+  for(const auto& test : tests) {
+    try {
+      test.second();
+      std::cout << "[PASS] " << test.first << "\n";
+    }
+    catch(const std::exception& error) {
+      ++failures;
+      std::cerr << "[FAIL] " << test.first << ": " << error.what() << "\n";
+    }
+  }
+  std::cout << tests.size() - failures << "/" << tests.size() << " tests passed\n";
+  return failures == 0 ? 0 : 1;
+}

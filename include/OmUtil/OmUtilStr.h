@@ -244,6 +244,33 @@ bool Om_namesMatches(const OmWString& left, const OmWString& right);
 ///
 bool Om_namesMatches(const OmWString& left, const wchar_t* right);
 
+/// \brief Create a path-collision comparison key.
+///
+/// Applies deterministic Unicode simple case folding and treats both slash
+/// directions as equivalent. The original path is not modified. Invalid
+/// UTF-16 is rejected and the output is cleared.
+///
+/// \param[out] key   : Pointer to string that receives the collision key.
+/// \param[in]  path  : Original path to compare.
+///
+/// \return True if the path is valid UTF-16, false otherwise.
+///
+bool Om_pathCollisionKey(OmWString* key, const OmWString& path);
+
+/// \brief Paths involved in an ambiguous path collision.
+struct OmPathCollision
+{
+  OmWString first;
+  OmWString second;
+};
+
+/// \brief Detect an ambiguous pair of distinct paths.
+///
+/// Returns true only when the original paths differ but their collision keys
+/// match. Invalid UTF-16 is not treated as a collision. No files are changed.
+///
+bool Om_findPathCollision(OmPathCollision* collision, const OmWString& first, const OmWString& second);
+
 /// \brief Trim string
 ///
 /// Removes all leading and trailing white-space characters from the given string

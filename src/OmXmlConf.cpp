@@ -18,11 +18,26 @@
 
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmXmlConf.h"
+#include "OmUtil/OmUtilHsh.h"
+
+#ifndef _WIN32
+#include "OmUtilStr.h"
+#endif
 
 
 #define PUGI_DOC(x) static_cast<pugi::xml_document*>(x)
 
 #define PUGI_NODE(x) static_cast<pugi::xml_node*>(x)
+
+#ifndef _WIN32
+/// pugixml treats wchar_t paths as a platform-dependent wide encoding on
+/// POSIX. OMM paths are Unicode strings, so pass their UTF-8 representation.
+static const char* __xmlPath(const OmWString& path, OmCString* storage)
+{
+  *storage = Om_toUTF8(path);
+  return storage->c_str();
+}
+#endif
 
 /// \brief Hexadecimal digits
 ///
@@ -159,6 +174,12 @@ double OmXmlNode::attrAsDouble(const OmWString& attr) const
 uint64_t OmXmlNode::attrAsUint64(const OmWString& attr) const
 {
   return PUGI_NODE(_node)->attribute(attr.c_str()).as_ullong();
+}
+
+bool OmXmlNode::attrAsUint64Checked(const OmWString& attr, uint64_t* value) const
+{
+  const pugi::xml_attribute attribute = PUGI_NODE(_node)->attribute(attr.c_str());
+  return !attribute.empty() && Om_parseUint64(value, attribute.value(), 10);
 }
 /*
 uint64_t OmXmlNode::attrAsUint64(const OmWString& attr, int base) const
@@ -607,7 +628,12 @@ bool OmXmlDoc::parse(const OmWString& xml)
 bool OmXmlDoc::load(const OmWString& src)
 {
   pugi::xml_parse_result result;
+#ifdef _WIN32
   result = PUGI_DOC(_docu)->load_file(src.c_str(), pugi::parse_default, pugi::encoding_utf8);
+#else
+  OmCString path;
+  result = PUGI_DOC(_docu)->load_file(__xmlPath(src, &path), pugi::parse_default, pugi::encoding_utf8);
+#endif
   if(!result) {
     _ercode = result.status;
     _erpoff = result.offset;
@@ -622,7 +648,13 @@ bool OmXmlDoc::load(const OmWString& src)
 ///
 bool OmXmlDoc::save(const OmWString& dst)
 {
-  if(!PUGI_DOC(_docu)->save_file(dst.c_str(), L"  ", pugi::format_default|pugi::format_save_file_text, pugi::encoding_utf8)) {
+#ifdef _WIN32
+  const bool saved = PUGI_DOC(_docu)->save_file(dst.c_str(), L"  ", pugi::format_default|pugi::format_save_file_text, pugi::encoding_utf8);
+#else
+  OmCString path;
+  const bool saved = PUGI_DOC(_docu)->save_file(__xmlPath(dst, &path), L"  ", pugi::format_default|pugi::format_save_file_text, pugi::encoding_utf8);
+#endif
+  if(!saved) {
     _ercode = 17;
     return false;
   }
@@ -1019,7 +1051,12 @@ bool OmXmlConf::load(const OmWString& path, const OmWString& sign)
   this->clear();
 
   pugi::xml_parse_result result;
+#ifdef _WIN32
   result = PUGI_DOC(_docu)->load_file(path.c_str(), pugi::parse_default, pugi::encoding_utf8);
+#else
+  OmCString utf8Path;
+  result = PUGI_DOC(_docu)->load_file(__xmlPath(path, &utf8Path), pugi::parse_default, pugi::encoding_utf8);
+#endif
   if(!result) {
     _ercode = result.status;
     _erpoff = result.offset;
@@ -1065,7 +1102,13 @@ bool OmXmlConf::save()
 {
   if(!PUGI_DOC(_docu)->empty() && _path.size()) {
 
-    if(!PUGI_DOC(_docu)->save_file(_path.c_str(), L"  ", pugi::format_default|pugi::format_save_file_text, pugi::encoding_utf8)) {
+#ifdef _WIN32
+    const bool saved = PUGI_DOC(_docu)->save_file(_path.c_str(), L"  ", pugi::format_default|pugi::format_save_file_text, pugi::encoding_utf8);
+#else
+    OmCString path;
+    const bool saved = PUGI_DOC(_docu)->save_file(__xmlPath(_path, &path), L"  ", pugi::format_default|pugi::format_save_file_text, pugi::encoding_utf8);
+#endif
+    if(!saved) {
       _ercode = pugi::status_io_error;
       return false;
     }
@@ -1084,7 +1127,13 @@ bool OmXmlConf::save(const OmWString& path)
 {
   if(!PUGI_DOC(_docu)->empty()) {
 
-    if(!PUGI_DOC(_docu)->save_file(path.c_str(), L"  ", pugi::format_default|pugi::format_save_file_text, pugi::encoding_utf8)) {
+#ifdef _WIN32
+    const bool saved = PUGI_DOC(_docu)->save_file(path.c_str(), L"  ", pugi::format_default|pugi::format_save_file_text, pugi::encoding_utf8);
+#else
+    OmCString utf8Path;
+    const bool saved = PUGI_DOC(_docu)->save_file(__xmlPath(path, &utf8Path), L"  ", pugi::format_default|pugi::format_save_file_text, pugi::encoding_utf8);
+#endif
+    if(!saved) {
       _ercode = pugi::status_io_error;
       return false;
     }

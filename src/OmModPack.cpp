@@ -298,7 +298,7 @@ bool OmModPack::parseSource(const OmWString& path)
           return false;
         }
 
-        if(!source_zip.entrySave(i, data_buf)) {
+        if(!source_zip.entrySave(i, data_buf, data_len + 1)) {
           this->_error(L"parseSource", Om_errZipExtr(L"definition file", zcd_path, source_zip.lastErrorStr()));
           delete [] data_buf; return false;
         }
@@ -382,7 +382,7 @@ bool OmModPack::parseSource(const OmWString& path)
           uint8_t* data_buf = new(std::nothrow) uint8_t[data_len];
           if(data_buf) {
 
-            if(source_zip.entrySave(zcd_idx, data_buf)) {
+            if(source_zip.entrySave(zcd_idx, data_buf, data_len)) {
               if(!this->_thumbnail.loadThumbnail(data_buf, data_len, OM_MODPACK_THUMB_SIZE, OM_SIZE_FILL)) {
                 this->_log(OM_LOG_WRN, L"parseSource", L"thumbnail image: "+this->_thumbnail.lastErrorStr());
               }
@@ -428,7 +428,7 @@ bool OmModPack::parseSource(const OmWString& path)
 
         char* data_buf = new(std::nothrow) char[data_len+1];
         if(data_buf) {
-          if(source_zip.entrySave(zcd_idx, data_buf)) {
+          if(source_zip.entrySave(zcd_idx, data_buf, data_len)) {
             data_buf[data_len] = '\0';
             this->_description = Om_toUTF16(data_buf);
           } else {
@@ -910,7 +910,7 @@ bool OmModPack::parseBackup(const OmWString& path)
           return false;
         }
 
-        if(!backup_zip.entrySave(i, data_buf)) {
+        if(!backup_zip.entrySave(i, data_buf, data_len + 1)) {
           delete [] data_buf;
           this->_error(L"parseBackup", Om_errZipExtr(L"definition file", zcd_path, backup_zip.lastErrorStr()));
           return false;
@@ -1873,7 +1873,7 @@ OmResult OmModPack::saveAs(const OmWString& path, int32_t method, int32_t level,
           has_error = true; break;
         }
 
-        if(!source_zip.entrySave(this->_src_entry[i].cdid, data_buf, compress_cb, user_ptr)) {
+        if(!source_zip.entrySave(this->_src_entry[i].cdid, data_buf, data_len, compress_cb, user_ptr)) {
           this->_error(L"saveAs", Om_errZipExtr(L"Source file", this->_src_entry[i].path, source_zip.lastErrorStr()));
           delete [] data_buf; has_error = true; break;
         }

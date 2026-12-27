@@ -84,6 +84,19 @@ uint64_t Om_strToUint64(const OmWString& str);
 ///
 uint64_t Om_strToUint64(const wchar_t* str);
 
+/// \brief Parse an unsigned 64-bit integer without accepting partial input.
+///
+/// Only base 10 and 16 are supported. Whitespace, signs, trailing characters,
+/// invalid digits, and overflow are rejected. The output is unchanged on error.
+bool Om_parseUint64(uint64_t* result, const OmWString& str, unsigned base);
+bool Om_parseUint64(uint64_t* result, const wchar_t* str, unsigned base);
+
+/// \brief Parse the exact 16-digit hexadecimal Backup identity hash format.
+bool Om_parseHash64(uint64_t* result, const OmWString& str);
+
+/// \brief Validate a 16-digit XXH3 or 32-digit MD5 repository checksum.
+bool Om_parseChecksum(const OmWString& str, size_t digits);
+
 /// \brief Compute XXH3 Hash.
 ///
 /// Calculates and returns 64 bits unsigned integer hash (XXH3) of the given
@@ -106,6 +119,11 @@ uint64_t Om_getXXHash3(const void* data, size_t size);
 /// \return Resulting 64 bits unsigned integer hash.
 ///
 uint64_t Om_getXXHash3(const OmWString& str);
+
+/// \brief Compute XXH3 of the exact wide string encoded as UTF-16LE.
+///
+/// Invalid UTF-16 is rejected and the output is unchanged on error.
+bool Om_getXXHash3(uint64_t* result, const OmWString& str);
 
 /// \brief Compute XXHash3 digest from file.
 ///
@@ -161,7 +179,9 @@ bool Om_cmpXXHsum(const OmWString& path, const OmWString& str);
 ///
 /// \return true if checksum matches, false otherwise
 ///
+#ifdef _WIN32
 bool Om_cmpXXHsum(void* hFile, const OmWString& str);
+#endif
 
 /// \brief Get file MD5 digest.
 ///
@@ -173,6 +193,10 @@ bool Om_cmpXXHsum(void* hFile, const OmWString& str);
 /// \return True if operation succeed, false if open file error.
 ///
 bool Om_getMD5digest(uint8_t* md5, const OmWString& path);
+
+#ifdef _WIN32
+bool Om_getMD5digest(uint8_t* md5, void* hFile);
+#endif
 
 /// \brief Get file MD5 checksum.
 ///
@@ -216,7 +240,9 @@ bool Om_cmpMD5sum(const OmWString& path, const OmWString& str);
 ///
 /// \return true if checksum matches, false otherwise
 ///
+#ifdef _WIN32
 bool Om_cmpMD5sum(void* hFile, const OmWString& str);
+#endif
 
 /// \brief Calculate CRC64 value.
 ///
@@ -240,6 +266,11 @@ uint64_t Om_getCRC64(const void* data, size_t size);
 /// \return Resulting CRC64 unsigned integer.
 ///
 uint64_t Om_getCRC64(const OmWString& str);
+
+/// \brief Compute CRC64 of the exact wide string encoded as UTF-16LE.
+///
+/// Invalid UTF-16 is rejected and the output is unchanged on error.
+bool Om_getCRC64(uint64_t* result, const OmWString& str);
 
 /// \brief Generate random bytes.
 ///

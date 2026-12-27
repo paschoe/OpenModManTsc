@@ -186,15 +186,16 @@ class OmArchive
 
     /// \brief Extract and save in memory
     ///
-    /// Extract and save specified entry in memory buffer. The buffer
-    /// must be large enough to accept entry uncompressed size.
+    /// Extract and save specified entry in memory buffer. Extraction fails
+    /// before writing if the supplied capacity is smaller than the entry.
     ///
     /// \param[in] i        : Entry index
     /// \param[in] buffer   : Pointer to buffer to be filled
+    /// \param[in] capacity : Size of the supplied buffer in bytes
     ///
     /// \return True if operation succeed, false otherwise
     ///
-    bool entrySave(size_t i, void* buffer, Om_progressCb progress_cb = nullptr, void* user_ptr = nullptr) const;
+    bool entrySave(size_t i, void* buffer, uint64_t capacity, Om_progressCb progress_cb = nullptr, void* user_ptr = nullptr) const;
 
     /// \brief Locate entry index
     ///
@@ -204,7 +205,7 @@ class OmArchive
     ///
     /// \return If found, the index in Central Directory, -1 otherwise
     ///
-    uint32_t entryLocate(const OmWString& filename) const;
+    int32_t entryLocate(const OmWString& filename) const;
 
     /// \brief Close and finalize the zip file.
     ///

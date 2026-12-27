@@ -15,6 +15,7 @@
   along with Open Mod Manager. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "OmBase.h"           //< string, vector, Om_alloc, OM_MAX_PATH, etc.
+#include "OmUtilStr.h"
 #include <regex>              //< std::wregex
 #include <algorithm>          //< std::replace
 
@@ -191,22 +192,28 @@ inline static void __utf8_encode(OmCString& utf8, const OmWString& wstr)
 ///
 inline static size_t __multibyte_decode(UINT cp, OmWString* pwcs, const char* utf8)
 {
-  int n = MultiByteToWideChar(cp, 0, utf8, -1, nullptr, 0);
-  if(n > 0) {
-    pwcs->resize(n - 1);
-    // NOTICE: here bellow, the string object is used as C char buffer, in
-    // theory this is not allowed since std::string is not required to store
-    // its contents contiguously in memory.
-    //
-    // HOWEVER, in practice, there is no know situation where std::string does
-    // not store its content contiguous, so, this should work anyway.
-    //
-    // If some problem emerge from this function, change this implementation for
-    // a more regular approach.
-    return static_cast<size_t>(MultiByteToWideChar(cp, 0, utf8, -1, &(*pwcs)[0], n));
+  if(!utf8) {
+    pwcs->clear();
+    return 0;
   }
 
-  return 0;
+  const DWORD flags = (cp == CP_UTF8) ? MB_ERR_INVALID_CHARS : 0;
+  const int n = MultiByteToWideChar(cp, flags, utf8, -1, nullptr, 0);
+  if(n <= 1) {
+    pwcs->clear();
+    return 0;
+  }
+
+  OmWString buffer(static_cast<size_t>(n), L'\0');
+  const int written = MultiByteToWideChar(cp, flags, utf8, -1, &buffer[0], n);
+  if(written != n) {
+    pwcs->clear();
+    return 0;
+  }
+
+  buffer.resize(static_cast<size_t>(n - 1));
+  pwcs->swap(buffer);
+  return pwcs->size();
 }
 
 /// \brief Multibyte encode
@@ -223,21 +230,23 @@ inline static size_t __multibyte_decode(UINT cp, OmWString* pwcs, const char* ut
 ///
 inline static size_t __multibyte_encode(UINT cp, OmCString* pstr, const wchar_t* wstr)
 {
-  int n = WideCharToMultiByte(cp, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
-  if(n > 0) {
-    pstr->resize(n - 1);
-    // NOTICE: here bellow, the string object is used as C char buffer, in
-    // theory this is not allowed since std::string is not required to store
-    // its contents contiguously in memory.
-    //
-    // HOWEVER, in practice, there is no know situation where std::string does
-    // not store its content contiguous, so, this should work anyway.
-    //
-    // If some problem emerge from this function, change this implementation for
-    // a more regular approach.
-    return static_cast<size_t>(WideCharToMultiByte(cp, 0, wstr, -1, &(*pstr)[0], n, nullptr, nullptr));
+  const DWORD flags = (cp == CP_UTF8) ? WC_ERR_INVALID_CHARS : 0;
+  const int n = WideCharToMultiByte(cp, flags, wstr, -1, nullptr, 0, nullptr, nullptr);
+  if(n <= 1) {
+    pstr->clear();
+    return 0;
   }
-  return 0;
+
+  OmCString buffer(static_cast<size_t>(n), '\0');
+  const int written = WideCharToMultiByte(cp, flags, wstr, -1, &buffer[0], n, nullptr, nullptr);
+  if(written != n) {
+    pstr->clear();
+    return 0;
+  }
+
+  buffer.resize(static_cast<size_t>(n - 1));
+  pstr->swap(buffer);
+  return pstr->size();
 }
 
 /// \brief Encode data to UTF-16
@@ -337,7 +346,7 @@ static inline size_t __utf16_encode(OmWString* pwcs, const uint8_t* data, size_t
 ///
 size_t Om_toUTF16(OmWString* pwcs, const OmCString& utf8)
 {
-  return __multibyte_decode(CP_UTF8, pwcs, utf8.data());
+  return __multibyte_decode(CP_UTF8, pwcs, utf8.c_str());
 }
 
 ///
@@ -354,7 +363,7 @@ size_t Om_toUTF16(OmWString* pwcs, const char* utf8)
 OmWString Om_toUTF16(const OmCString& utf8)
 {
   OmWString result;
-  __multibyte_decode(CP_UTF8, &result, utf8.data());
+  __multibyte_decode(CP_UTF8, &result, utf8.c_str());
   return result;
 }
 
@@ -422,9 +431,14 @@ size_t Om_loadToUTF16(OmWString* result, const OmWString& path)
 ///
 size_t Om_toUTF8(char* utf8, size_t len, const OmWString& wstr)
 {
-  // The WinAPI implementation is the fastest one at this time
-  int n = WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), -1, utf8, len, nullptr, nullptr);
-  return (n > 0) ? static_cast<size_t>(n) : 0;
+  const OmCString result = Om_toUTF8(wstr);
+  if(result.empty() && !wstr.empty())
+    return 0;
+  if(!utf8 || len <= result.size())
+    return 0;
+  std::copy(result.begin(), result.end(), utf8);
+  utf8[result.size()] = '\0';
+  return result.size() + 1;
 }
 
 
@@ -453,9 +467,15 @@ size_t Om_toUTF8(OmCString* utf8, const OmWString& wstr)
 ///
 size_t Om_toANSI(char* ansi, size_t len, const OmWString& wstr)
 {
-  // The WinAPI implementation is the fastest one at this time
-  int n = WideCharToMultiByte(CP_ACP, 0, wstr.c_str(), -1, ansi, len, nullptr, nullptr);
-  return (n > 0) ? static_cast<size_t>(n) : 0;
+  OmCString result;
+  __multibyte_encode(CP_ACP, &result, wstr.c_str());
+  if(result.empty() && !wstr.empty())
+    return 0;
+  if(!ansi || len <= result.size())
+    return 0;
+  std::copy(result.begin(), result.end(), ansi);
+  ansi[result.size()] = '\0';
+  return result.size() + 1;
 }
 
 
@@ -482,14 +502,14 @@ size_t Om_fromAnsiCp(OmWString* wstr, const char* ansi)
 ///
 size_t Om_toZipCDR(char* cdr, size_t len, const OmWString& wstr)
 {
-  // The WinAPI implementation is the fastest one at this time
-  int n = WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), -1, cdr, len, nullptr, nullptr);
-
-  for(size_t i = 0; cdr[i] != 0; ++i) {
-    if(cdr[i] == '\\') cdr[i] = '/';
+  const size_t result = Om_toUTF8(cdr, len, wstr);
+  if(result == 0)
+    return 0;
+  for(size_t i = 0; cdr[i] != '\0'; ++i) {
+    if(cdr[i] == '\\')
+      cdr[i] = '/';
   }
-
-  return (n > 0) ? static_cast<size_t>(n) : 0;
+  return result;
 }
 
 
@@ -812,7 +832,7 @@ OmWString Om_getFileExtPart(const OmWString& path) {
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 OmWString Om_getFilePart(const OmWString& path){
-  size_t s = path.find_last_of(L'\\') + 1;
+  size_t s = path.find_last_of(L"\\/") + 1;
   return path.substr(s, OmWString::npos);
 }
 

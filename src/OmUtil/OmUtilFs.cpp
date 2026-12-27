@@ -16,11 +16,11 @@
 */
 #include "OmBase.h"           //< string, vector, Om_alloc, OM_MAX_PATH, etc.
 
-
 #include "OmBaseWin.h"        //< WinAPI
 #include <shlwapi.h>          //< PathIsDirectoryEmptyW
 #include <shlobj.h>           //< SHCreateDirectoryExW
 
+#include "OmUtilFs.h"
 #include "OmUtilWin.h"
 
 #define READ_BUF_SIZE 524288
@@ -66,7 +66,7 @@ int Om_dirDelete(const OmWString& path)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-int Om_fileCopy(const OmWString& src, const OmWString& dst, bool ow = true)
+int Om_fileCopy(const OmWString& src, const OmWString& dst, bool ow)
 {
   if(!ow) {
     if(GetFileAttributesW(dst.c_str()) != INVALID_FILE_ATTRIBUTES)

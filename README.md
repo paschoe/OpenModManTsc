@@ -1,77 +1,37 @@
 # Open Mod Manager
 
-## OpenModManTsc portable MVP
+OpenModManTsc ports the existing Open Mod Manager application for Train Simulator Classic to Linux and Windows. Both platforms are required end targets. The implementation reuses OMM's Hub, Channel, Package, Preset, Backup, XML, utility, and GUI structure; it is not a second mod manager beside OMM.
 
-This fork is adding a native C++17 core and CLI for Train Simulator Classic on Windows and Linux. The existing Win32 application remains unchanged as the legacy reference implementation.
+The current increment establishes portable utility, XML, hashing, path-collision, and archive seams with fixture tests. The rejected `src/tsc` prototype and its CLI have been removed; their historical design decisions remain in `docs/adr/` and Git history. The full OMM domain classes and dialogs are not yet ported.
 
-The first vertical increment covers modkit creation from before/after snapshots, hash-deduplicated storage, route and scenario profiles, dependency checks, per-file conflict overrides, delta activation, original-file backups, and journal recovery. It is not yet the complete specification: GUI, SteamCMD, automatic updates, cross-process locking, ZIP import/export, and productive use with a real game installation are later increments.
+## Build and test
+
+Install the zlib, liblzma, and zstd development packages first. Their CMake options default to ON; set `OM_ENABLE_ZLIB`, `OM_ENABLE_LZMA`, or `OM_ENABLE_ZSTD` to OFF only for an intentionally reduced archive build. Use a fresh build directory so stale results cannot be mistaken for current verification. Build directories matching `build*/` are ignored.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure
+cmake -S . -B build-omm -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-omm --parallel
+ctest --test-dir build-omm --output-on-failure
 ```
 
-See [docs/mvp.md](docs/mvp.md) for the implemented scope, limitations, and CLI example.
+If only the zstd development package is missing, use an intentionally reduced build:
 
-## Legacy Open Mod Manager
+```sh
+cmake -S . -B build-omm -DCMAKE_BUILD_TYPE=Debug -DOM_ENABLE_ZSTD=OFF
+cmake --build build-omm --parallel
+ctest --test-dir build-omm --output-on-failure
+```
 
-Open source and generic Mod ("Modifications") manager.
+The fixture test is `omm_port_tests`. Direct Linux normal and ASan/UBSan builds passed all 10 groups on 2026-12-27, and the user subsequently reported a green host run. Windows, the current GUI target, and the full OMM domain remain unverified; see `docs/mvp.md` for the exact verification boundary.
 
-## Version: 1.3
+An optional wxWidgets GUI target is available with `-DOM_BUILD_WXGUI=ON` after installing the wxWidgets development package. It is an initial porting seam, not a completed GUI port.
 
-## Presentation
+See [docs/mvp.md](docs/mvp.md) for current scope and verification status, [GLOSSARY.md](GLOSSARY.md) for domain terms, and [docs/adr/](docs/adr/) for decisions.
 
-Open Mod Manager is an open source and generic Mod manager. Mod term comes from
-Modification and refers to one or several unofficial files which are added to, or
-replace original editor's files of a software (usually a game) to change its behaviour,
-add features, components or items.
+## Original Open Mod Manager presentation
 
-While these Mods's files can be manually installed and origina files backed by the user,
-Open Mod Manager provide a safe, automated and advanced environement to store, install,
-back and restore original files, and create Mods as encapsuled packages.
-
-### Modern package management
-
-Cumulative installations, backup then restoration of original files are key feature,
-Open Mod Manager embed safe and smart automatic backup mechanism to garantish user can
-always and at any time restore original files. Finally, Open Mod Manager support
-versioning and dependencies mechanisms.
-
-### Network oriented
-
-Since most of mods are provided by users or communities, and downloaded by other, Open
-Mod Manager provides an open online repository mechanism allowing any community or
-individual to provides its own Mod Packages within public online repositories. Users
-can configure repositories to check for updates or new availables Mods from their
-favorite communities.
-
-### Generic and versatile
-
-Open Mod Mod manager is not focused to work with a specific game or software, it is in
-contrary designed to be generic, very flexible, and to adapt to the most configurations
-as possible and even for what was not though in the start. The configuration
-architecture is modular, stored as human readable XML files. Editing merging or
-deleting configuration modules can be as simple as - litteraly - moving subfolders
-from one location to another.
-
-## Features
-
-Open Mod Mananager currently implements the following key features:
-
-- Modular and flexible usage with Hubs and Channels
-- Allow custom directories everywhere
-- Support Mods as directory or 'Packaged' archive files
-- Online Mod repositories mechanism with resumable downloads
-- Mods dependencies mechanism
-- Mods safe overlapped install and restoration
-- Compressed Mods backup data
-- Tools and features for Mod creators
-- Tools and features for Mod repository managers
-
-- Presets mechanism for automatic Mods apply sequences.
-- Network repositories for remote packages distribution and download.
+Open Mod Manager is an open source, generic Mod manager. It stores Mods as directories or packaged archives, backs up original files, restores them safely, supports dependencies and overlaps, and applies sequences of Mods through Presets. Its modular configuration uses human-readable XML files and supports local and online repositories.
 
 ## Screenshot
 
-![Open Mod Mananager Screenshot](screenshot.png)
+![Open Mod Manager screenshot](screenshot.png)

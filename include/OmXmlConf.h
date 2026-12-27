@@ -154,6 +154,12 @@ class OmXmlNode
     //uint64_t attrAsUint64(const OmWString& attr, int base) const;
     uint64_t attrAsUint64(const OmWString& attr) const;
 
+    /// \brief Get an attribute as a strictly parsed decimal uint64.
+    ///
+    /// Missing attributes, whitespace, signs, trailing characters, invalid
+    /// digits, and overflow are rejected. The output is unchanged on error.
+    bool attrAsUint64Checked(const OmWString& attr, uint64_t* value) const;
+
     /// \brief Set node name.
     ///
     /// Set the node tag name.

@@ -19,16 +19,7 @@
 
 #include "OmBase.h"
 #include "OmBaseWin.h"
-
-/// \brief Get Windows error string
-///
-/// Returns the error string corresponding to the given Windows error code.
-///
-/// \param[in] code    : Windows error code.
-///
-/// \return Error string.
-///
-OmWString Om_getErrorStr(int code);
+#include "OmUtilErr.h"       //< Om_getErrorStr
 
 /// \brief Load stock shell icon
 ///
