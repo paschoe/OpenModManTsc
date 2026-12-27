@@ -30,15 +30,4 @@ jobs:
       - name: Build
         run: cmake --build build --config Release --parallel 2
       - name: Test
-        shell: pwsh
-        run: |
-          $output = ctest --test-dir build -C Release --output-on-failure --verbose 2>&1 | Out-String
-          $output
-          foreach ($line in $output -split "\r?\n") {
-            if ($line -match "\[FAIL\]|Test Failed|Tests Failed") {
-              Write-Output "::error::$line"
-            } elseif ($line -match "tests passed|Test command") {
-              Write-Output "::notice::$line"
-            }
-          }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: ctest --test-dir build -C Release --output-on-failure

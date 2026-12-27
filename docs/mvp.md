@@ -19,8 +19,8 @@ See [ADR 0003](adr/0003-reuse-openmodman-and-port-gui.md) and [ADR 0004](adr/000
 - Linux implementations behind the existing OMM string and filesystem utility interfaces provide UTF-8 conversion and portable path/file operations needed by the next domain port.
 - The existing `OmArchive` interface has portable Win32/POSIX guards and UTF-8 entry-path handling. Store-method archives roundtrip through memory and filesystem entries, including repeated extraction, UTF-8 paths, and POSIX attribute restoration. Memory extraction takes an explicit destination capacity; extraction rejects short buffers, truncated payloads, CRC mismatches, invalid entry counts, and post-close access. Stream cleanup and entry-close errors are propagated. This is the archive dependency seam for `OmModPack`, not a ported Package implementation.
 - The shared `OmUtilErr.cpp` provides `Om_getErrorStr` on both platforms: existing symbolic Win32 errors on Windows and `std::error_code` messages on POSIX.
-- Deflate, LZMA/XZ, and Zstd can be enabled through `OM_ENABLE_ZLIB`, `OM_ENABLE_LZMA`, and `OM_ENABLE_ZSTD`; they default to ON and require development packages. Earlier host verification covered deflate and LZMA. LZMA2/XZ and Zstd remain unverified.
-- Wide-string `Om_getXXHash3` and `Om_getCRC64` hash the exact original string as UTF-16LE on both platforms. Fixed ASCII, BMP, and astral vectors cover compatibility; invalid UTF-16 is rejected by checked overloads without modifying output. Raw-byte and file-content hashes remain separate. Windows file hashing retains native `CreateFileW` sharing behavior; handle overloads check seek/read failures. These branches are source-reviewed but not compiled or run on Windows.
+- Deflate, LZMA/XZ, and Zstd can be enabled through `OM_ENABLE_ZLIB`, `OM_ENABLE_LZMA`, and `OM_ENABLE_ZSTD`; they default to ON and require development packages. GitHub Actions built all three with vcpkg on Linux and Windows, and the fixtures roundtripped deflate, LZMA, and Zstd payloads on both platforms. LZMA2/XZ remains untested.
+- Wide-string `Om_getXXHash3` and `Om_getCRC64` hash the exact original string as UTF-16LE on both platforms. Fixed ASCII, BMP, and astral vectors cover compatibility; invalid UTF-16 is rejected by checked overloads without modifying output. Raw-byte and file-content hashes remain separate. Windows file hashing retains native `CreateFileW` sharing behavior; handle overloads check seek/read failures. The canonical hash fixtures passed on Windows in GitHub Actions; native file-handle behavior has not received a separate integration test.
 - Filename extraction accepts both `/` and `\`. Strict checked parsers enforce Backup 16-hex-digit hashes, decimal `uint64` Preset/XML values, and repository 16/32-hex-digit checksums, rejecting malformed, trailing, and overflowing values without modifying output. Legacy `Om_strToUint64` retains its historic `g`–`z` behavior for unported callers; new portable readers must use checked forms. Domain readers have not yet been migrated.
 - Unicode path-collision utilities use deterministic Unicode 15.0.0 simple case folding and separator equivalence while preserving original paths. Newer mappings are excluded; `tools/generate_unicode_casefold.py` regenerates the OMM table for a separately reviewed update. Fixtures cover case variants, astral characters, invalid UTF-16, null outputs, and no file modification. Package/Channel enforcement and exact-overlap integration are following slices; `Om_namesMatches` is unchanged.
 - An optional wxWidgets application target provides the initial native GUI seam. It is not a completed port of `OmUiMan` or the other OMM dialogs and has not been built in the sandbox.
@@ -31,7 +31,7 @@ Source presence alone is not evidence that a target builds or runs; see “Verif
 
 - `OmModMan`, Hub, Channel, Package, Preset, and Backup execution on Linux. Their remaining Win32 threading, image, network, and dialog dependencies require incremental adapters.
 - Integration of checked hash/number parsers and collision utilities into Package, Channel, Preset, Backup, and repository readers. ADR 0004 defines their contracts, including read-only handling of malformed or ambiguous historic metadata; this slice does not enforce them end to end.
-- LZMA2/XZ and Zstd archive roundtrips. Direct sandbox coverage is store-only because compression development headers are unavailable there.
+- LZMA2/XZ archive roundtrips. Direct sandbox coverage is store-only because compression development headers are unavailable there; CI covers deflate, LZMA, and Zstd.
 - Existing Win32 dialogs and workflows in wxWidgets, including the main window, property dialogs, wizards, package editor, and repository editor.
 - Reviewed snapshot-based Package creation in the OMM GUI.
 - External-change Ask/Keep/Replace behavior in OMM. Legacy OMM does not currently provide the removed prototype policy model.
@@ -63,7 +63,7 @@ cmake --build build-omm --config Debug --parallel
 ctest --test-dir build-omm -C Debug --output-on-failure
 ```
 
-The GitHub Actions workflow applies the same manifest with `x64-linux` and `x64-windows-static`. Its configuration and results must be observed in Actions before recording CI or Windows verification.
+The GitHub Actions workflow applies the same manifest with `x64-linux` and `x64-windows-static`. Run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317) for commit `0e04854` passed both jobs; each job completed configure, build, and test and reported `100% tests passed, 0 tests failed out of 1` and `10/10 tests passed`.
 
 If only zstd is unavailable:
 
@@ -88,6 +88,11 @@ Direct sandbox verification on 2026-12-27 used clean build directories, `g++ -st
 
 The normal build emitted the existing minizip-ng `mz_os_posix.c:92` unused-parameter warning. The sanitizer build also emitted GCC `std::regex` `-Wmaybe-uninitialized` warnings from standard-library headers; no runtime sanitizer finding occurred. Scoped whitespace checks passed. The sandbox's injected older `libstdc++` must be removed from `LD_LIBRARY_PATH` to run directly built binaries.
 
-Earlier host verification on 2026-12-27 used GNU 14.2.0 with `OM_ENABLE_ZSTD=OFF`: CTest passed 1/1 (`omm_port_tests`) and covered deflate and LZMA, but predated the three foundation groups. The user subsequently reported “Everything green” for the foundation host commands; exact output was not supplied in this session, so later cleanup still requires a fresh host run.
+GitHub Actions run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317), commit `0e0485447179331993b21628a098d479a86dc8c7` (`Fix Windows path collision fixture`), passed on 2026-12-27:
 
-`OmModPack.cpp` contains updated capacity arguments at all five in-repository memory-extraction call sites, but its direct syntax check is blocked by the existing Win32-only include chain. It is not part of `omm_core` and has not been compiled or linked in the sandbox or reported host build. No Windows, full OMM domain, LZMA2/XZ, Zstandard, wxWidgets, or GUI result is claimed. Rerun the fresh host commands after cleanup and record their observed results here.
+- `build-and-test (ubuntu-latest, x64-linux)`: every step succeeded; CTest passed 1/1 and the fixture reported 10/10 groups.
+- `build-and-test (windows-latest, x64-windows-static)`: every step succeeded; CTest passed 1/1 and the fixture reported 10/10 groups.
+
+This verifies the portable foundation fixtures with vcpkg-provided zlib, liblzma, and zstd on both CI platforms, including deflate, LZMA, and Zstd archive roundtrips and the canonical hash/collision vectors. It does not verify a local Windows host, LZMA2/XZ, `OmModPack`, the full OMM domain, or the wxWidgets GUI.
+
+`OmModPack.cpp` contains updated capacity arguments at all five in-repository memory-extraction call sites, but its direct syntax check is blocked by the existing Win32-only include chain. It is not part of `omm_core` and has not been compiled or linked in the sandbox, host, or CI build. The wxWidgets target likewise remains unbuilt. Rerun the fresh host commands after later changes and record their observed results here.

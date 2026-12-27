@@ -24,7 +24,7 @@ cmake --build build-omm --config Debug --parallel
 ctest --test-dir build-omm -C Debug --output-on-failure
 ```
 
-GitHub Actions uses the same manifest on Linux (`x64-linux`) and Windows (`x64-windows-static`). CI results are not claimed here until observed in the Actions run.
+GitHub Actions uses the same manifest on Linux (`x64-linux`) and Windows (`x64-windows-static`). Run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317) for commit `0e04854` passed both jobs, with all 10 fixture groups passing on each platform.
 
 If only the zstd development package is missing, use an intentionally reduced build:
 
@@ -34,7 +34,7 @@ cmake --build build-omm --parallel
 ctest --test-dir build-omm --output-on-failure
 ```
 
-The fixture test is `omm_port_tests`. Direct Linux normal and ASan/UBSan builds passed all 10 groups on 2026-12-27, and the user subsequently reported a green host run. Windows, the current GUI target, and the full OMM domain remain unverified; see `docs/mvp.md` for the exact verification boundary.
+The fixture test is `omm_port_tests`. Direct Linux normal and ASan/UBSan builds passed all 10 groups on 2026-12-27. The current GUI target and full OMM domain remain unverified; see `docs/mvp.md` for the exact verification boundary.
 
 An optional wxWidgets GUI target is available with `-DOM_BUILD_WXGUI=ON` after installing the wxWidgets development package. It is an initial porting seam, not a completed GUI port.
 

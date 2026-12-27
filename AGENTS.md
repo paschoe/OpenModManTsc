@@ -33,9 +33,9 @@ cmake --build build-omm-foundation --config Debug --parallel
 ctest --test-dir build-omm-foundation -C Debug --output-on-failure
 ```
 
-GitHub Actions uses `lukka/run-vcpkg@v11` with baseline `42b4d1e6837c17c1208345c539dc3589fa184084` and the `x64-linux`/`x64-windows-static` triplets. Do not claim CI or Windows verification until the actual Actions output has been inspected.
+GitHub Actions uses `lukka/run-vcpkg@v11` with baseline `42b4d1e6837c17c1208345c539dc3589fa184084` and the `x64-linux`/`x64-windows-static` triplets. Run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317) for commit `0e04854` passed both jobs and all 10 fixture groups on each platform. Inspect the actual Actions output before claiming verification for any later commit; this result does not cover `OmModPack`, the full domain, LZMA2/XZ, or the GUI.
 
-If only zstd is unavailable, offer the intentional reduced configuration `-DOM_ENABLE_ZSTD=OFF` in the same fresh directory. The current fixture test is `omm_port_tests`, with 10 groups. Direct Linux normal and ASan/UBSan builds passed 10/10 on 2026-12-27. The user subsequently reported a green host run; retain the exact command/output with any future verification claim rather than inferring coverage for later changes.
+If only zstd is unavailable, offer the intentional reduced configuration `-DOM_ENABLE_ZSTD=OFF` in the same fresh directory. The current fixture test is `omm_port_tests`, with 10 groups. Direct Linux normal and ASan/UBSan builds passed 10/10 on 2026-12-27. Retain the exact command/output with any future verification claim rather than inferring coverage for later changes.
 
 For the optional GUI target, install the wxWidgets development package first, then configure `build-omm-foundation` with `-DOM_BUILD_WXGUI=ON` and build the `openmodman-wx` target. Run these builds and tests on both Linux and Windows hosts when verifying a cross-platform slice, including the same canonical hash and collision vectors. Distinguish direct sandbox results from host-verified results; Linux fixture success does not prove Windows compatibility.
 
