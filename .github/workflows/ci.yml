@@ -12,10 +12,8 @@ jobs:
         include:
           - os: ubuntu-latest
             triplet: x64-linux
-            executable: ./build/Release/omm_port_tests
           - os: windows-latest
             triplet: x64-windows-static
-            executable: ./build/Release/omm_port_tests.exe
     runs-on: ${{ matrix.os }}
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
@@ -31,8 +29,16 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET="$env:VCPKG_DEFAULT_TRIPLET"
       - name: Build
         run: cmake --build build --config Release --parallel 2
-      - name: Run fixture executable
-        shell: pwsh
-        run: ${{ matrix.executable }}
       - name: Test
-        run: ctest --test-dir build -C Release --output-on-failure
+        shell: pwsh
+        run: |
+          $output = ctest --test-dir build -C Release --output-on-failure --verbose 2>&1 | Out-String
+          $output
+          foreach ($line in $output -split "\r?\n") {
+            if ($line -match "\[FAIL\]|Test Failed|Tests Failed") {
+              Write-Output "::error::$line"
+            } elseif ($line -match "tests passed|Test command") {
+              Write-Output "::notice::$line"
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
