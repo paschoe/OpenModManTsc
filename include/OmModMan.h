@@ -22,6 +22,18 @@
 #include "OmXmlConf.h"
 #include "OmModHub.h"
 
+#ifndef _WIN32
+// Portable window rectangle for POSIX platforms where Win32 RECT is unavailable.
+struct OmPortableRect
+{
+  long left;
+  long top;
+  long right;
+  long bottom;
+};
+#define RECT OmPortableRect
+#endif
+
 /// \brief Log callback.
 ///
 /// Generic callback function for log operation

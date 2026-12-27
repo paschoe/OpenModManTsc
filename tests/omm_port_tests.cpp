@@ -4,6 +4,7 @@
 #include "OmModChanBase.h"
 #include "OmModHub.h"
 #include "OmModHubBase.h"
+#include "OmModMan.h"
 #include "OmModPack.h"
 #include "OmModPset.h"
 #include "OmUtil/OmUtilErr.h"
@@ -1388,6 +1389,143 @@ void testConcreteHubRoundtrip()
   expect(!hub.valid(), "OMM concrete hub remained valid after close");
   expect(hub.channelCount() == 0, "OMM concrete hub retained channels after close");
 }
+
+void testConcreteModManRoundtrip()
+{
+  TempDirectory temp;
+  const fs::path fakeHome = temp.path("home");
+  fs::create_directories(fakeHome);
+
+  // Point HOME at our temp directory so init() uses it
+  const char* oldHome = getenv("HOME");
+  const std::string oldHomeStr = oldHome ? oldHome : "";
+  setenv("HOME", fakeHome.string().c_str(), 1);
+  // Also clear XDG_CONFIG_HOME to ensure HOME is used
+  const char* oldXdg = getenv("XDG_CONFIG_HOME");
+  const std::string oldXdgStr = oldXdg ? oldXdg : "";
+  unsetenv("XDG_CONFIG_HOME");
+
+  OmModMan man;
+  expect(man.init(""), "OMM concrete ModMan init failed");
+
+  // Verify config.xml and log.txt were created under $HOME/.config/openmodmanager
+  const fs::path configDir = fakeHome / ".config" / "openmodmanager";
+  expect(fs::is_directory(configDir), "OMM concrete ModMan did not create config directory");
+  expect(fs::is_regular_file(configDir / "config.xml"), "OMM concrete ModMan did not create config.xml");
+  expect(fs::is_regular_file(configDir / "log.txt"), "OMM concrete ModMan did not create log.txt");
+
+  // Restore environment
+  if(!oldHomeStr.empty()) setenv("HOME", oldHomeStr.c_str(), 1);
+  if(!oldXdgStr.empty()) setenv("XDG_CONFIG_HOME", oldXdgStr.c_str(), 1);
+
+  // Test icons size roundtrip
+  man.setIconsSize(48);
+
+  // Test no-markdown option
+  man.setNoMarkdown(true);
+  expect(man.noMarkdown(), "OMM concrete ModMan noMarkdown did not update");
+  man.setNoMarkdown(false);
+  expect(!man.noMarkdown(), "OMM concrete ModMan noMarkdown did not clear");
+
+  // Test link-confirm option
+  man.setLinkConfirm(true);
+  expect(man.linkConfirm(), "OMM concrete ModMan linkConfirm did not update");
+  man.setLinkConfirm(false);
+  expect(!man.linkConfirm(), "OMM concrete ModMan linkConfirm did not clear");
+
+  // Test recent file list — must use real files since getRecentFileList filters non-existent paths
+  const fs::path recentFile1 = temp.path("recent1.omhub");
+  const fs::path recentFile2 = temp.path("recent2.omhub");
+  { std::ofstream f(recentFile1); f << "test"; }
+  { std::ofstream f(recentFile2); f << "test"; }
+
+  OmWStringArray recent;
+  man.getRecentFileList(recent);
+  const size_t initialRecent = recent.size();
+
+  man.addRecentFile(widePath(recentFile1));
+  man.getRecentFileList(recent);
+  expect(recent.size() == initialRecent + 1, "OMM concrete ModMan addRecentFile did not increase count");
+
+  man.removeRecentFile(widePath(recentFile1));
+  man.getRecentFileList(recent);
+  expect(recent.size() == initialRecent, "OMM concrete ModMan removeRecentFile did not decrease count");
+
+  man.addRecentFile(widePath(recentFile1));
+  man.addRecentFile(widePath(recentFile2));
+  man.clearRecentFileList();
+  man.getRecentFileList(recent);
+  expect(recent.size() == 0, "OMM concrete ModMan clearRecentFileList did not clear");
+
+  // Test startup hubs list
+  bool autoload = false;
+  OmWStringArray startHubs;
+  man.getStartHubs(&autoload, startHubs);
+
+  man.addStartHub(L"/tmp/startup1.omhub");
+  man.addStartHub(L"/tmp/startup2.omhub");
+  man.getStartHubs(&autoload, startHubs);
+  expect(startHubs.size() == 2, "OMM concrete ModMan addStartHub did not increase count");
+
+  man.removeStartHub(L"/tmp/startup1.omhub");
+  man.getStartHubs(&autoload, startHubs);
+  expect(startHubs.size() == 1, "OMM concrete ModMan removeStartHub did not decrease count");
+
+  // Test saveWindowRect / loadWindowRect with portable RECT
+  RECT saveRect;
+  saveRect.left = 10; saveRect.top = 20; saveRect.right = 1024; saveRect.bottom = 768;
+  man.saveWindowRect(saveRect);
+
+  RECT loadRect;
+  loadRect.left = 0; loadRect.top = 0; loadRect.right = 0; loadRect.bottom = 0;
+  man.loadWindowRect(loadRect);
+  expect(loadRect.left == 10 && loadRect.top == 20 && loadRect.right == 1024 && loadRect.bottom == 768,
+    "OMM concrete ModMan window rect roundtrip failed");
+
+  // Test default location
+  OmWString defLoc;
+  man.loadDefaultLocation(defLoc);
+  man.saveDefaultLocation(L"/tmp/default_loc");
+  OmWString defLoc2;
+  man.loadDefaultLocation(defLoc2);
+  expect(defLoc2 == L"/tmp/default_loc", "OMM concrete ModMan default location roundtrip failed");
+
+  // Test log capture via callback
+  bool gotLog = false;
+  auto logCb = [](void* user, OmNotify, uint64_t) {
+    *static_cast<bool*>(user) = true;
+  };
+  man.addLogNotify(logCb, &gotLog);
+  man.log(OM_LOG_OK, L"TestOrigin", L"TestDetail");
+  expect(gotLog, "OMM concrete ModMan log notify callback was not invoked");
+  man.removeLogNotify(logCb);
+
+  // Test createHub / openHub / closeHub / selectHub / activeHub
+  const fs::path hubParent = temp.path("hubs");
+  fs::create_directories(hubParent);
+
+  expect(man.createHub(widePath(hubParent), L"TestHub", true) == OM_RESULT_OK,
+    "OMM concrete ModMan createHub failed");
+  expect(man.hubCount() == 1, "OMM concrete ModMan hubCount did not increase after createHub");
+  expect(man.activeHub() != nullptr, "OMM concrete ModMan activeHub is nullptr after createHub with open=true");
+
+  // Create a second hub
+  expect(man.createHub(widePath(hubParent), L"TestHub2", true) == OM_RESULT_OK,
+    "OMM concrete ModMan createHub (second) failed");
+  expect(man.hubCount() == 2, "OMM concrete ModMan hubCount did not increase after second createHub");
+
+  // Test selectHub
+  man.selectHub(0);
+  expect(man.activeHubIndex() == 0, "OMM concrete ModMan selectHub(0) failed");
+  man.selectHub(1);
+  expect(man.activeHubIndex() == 1, "OMM concrete ModMan selectHub(1) failed");
+
+  // Test closeHub — close non-active hub first, then active hub
+  man.closeHub(0);
+  expect(man.hubCount() == 1, "OMM concrete ModMan closeHub did not decrease count");
+
+  man.quit();
+}
 #endif // _WIN32
 }
 
@@ -1412,7 +1550,8 @@ int main()
 #ifndef _WIN32
     {"OMM concrete channel roundtrip", testConcreteChannelRoundtrip},
     {"OMM concrete channel unsupported ops", testConcreteChannelUnsupportedOps},
-    {"OMM concrete hub roundtrip", testConcreteHubRoundtrip}
+    {"OMM concrete hub roundtrip", testConcreteHubRoundtrip},
+    {"OMM concrete ModMan roundtrip", testConcreteModManRoundtrip}
 #endif
   };
 

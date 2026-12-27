@@ -15,23 +15,26 @@
   along with Open Mod Manager. If not, see <http://www.gnu.org/licenses/>.
 */
 #include <ctime>
+#include <fstream>
 
+#ifdef _WIN32
 #include "OmBaseWin.h"
 #include <shlobj.h>
 
 #include "OmBaseUi.h"
-#include "OmBaseApp.h"
+#include "OmUtilDlg.h"
+#include "OmUtilSys.h"
 
+#include "OmDialog.h"
+#endif
+
+#include "OmBaseApp.h"
 
 #include "OmUtilFs.h"
 #include "OmUtilAlg.h"
 #include "OmUtilStr.h"
 #include "OmUtilHsh.h"
-#include "OmUtilDlg.h"
 #include "OmUtilErr.h"
-#include "OmUtilSys.h"
-
-#include "OmDialog.h"
 
 #include "OmXmlConf.h"
 
@@ -65,9 +68,16 @@ OmModMan::~OmModMan()
     delete this->_hub_list[i];
 
   // close log file
+#ifdef _WIN32
   if(this->_log_hfile) {
     CloseHandle(this->_log_hfile);
   }
+#else
+  if(this->_log_hfile) {
+    delete static_cast<std::ofstream*>(this->_log_hfile);
+    this->_log_hfile = nullptr;
+  }
+#endif
 }
 
 ///
@@ -82,20 +92,37 @@ bool OmModMan::init(const char* arg)
 
   #else
 
+#ifdef _WIN32
   // Create application folder if does not exists
   wchar_t psz_path[MAX_PATH];
   SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, psz_path);
 
   this->_home = psz_path;
   this->_home.append(L"\\" OM_APP_NAME);
+#else
+  // POSIX: use XDG_CONFIG_HOME or HOME/.config
+  const char* xdg_config = getenv("XDG_CONFIG_HOME");
+  const char* home_env = getenv("HOME");
+  if(xdg_config && strlen(xdg_config)) {
+    this->_home = Om_toUTF16(xdg_config);
+  } else if(home_env && strlen(home_env)) {
+    this->_home = Om_toUTF16(home_env);
+    this->_home.append(L"/.config");
+  } else {
+    this->_home = L".";
+  }
+  this->_home.append(L"/openmodmanager");
+#endif
 
   // try to create directory (this should work)
   if(!Om_isDir(this->_home)) {
 
-    int32_t result = Om_dirCreate(this->_home);
+    int32_t result = Om_dirCreateRecursive(this->_home);
     if(result != 0) {
       this->_error(L"", Om_errCreate(L"Application data directory", this->_home, result));
+#ifdef _WIN32
       Om_dlgBox_err(L"Initialization error", L"Mod Manager initialization failed:", this->_lasterr);
+#endif
       return false;
     }
   }
@@ -103,17 +130,21 @@ bool OmModMan::init(const char* arg)
   #endif
 
   // initialize log file
-  OmWString log_path(this->_home + L"\\log.txt");
+  OmWString log_path = Om_concatPaths(this->_home, L"log.txt");
 
   // rename previous log file if exists
   if(Om_pathExists(log_path))
-    Om_fileMove(log_path, this->_home + L"\\log.old.txt");
+    Om_fileMove(log_path, Om_concatPaths(this->_home, L"log.old.txt"));
 
+#ifdef _WIN32
   this->_log_hfile = CreateFileW(log_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+#else
+  this->_log_hfile = new std::ofstream(Om_toUTF8(log_path), std::ios::binary | std::ios::trunc);
+#endif
 
   // Load existing configuration or create a new one
-  OmWString conf_path = this->_home + L"\\config.xml";
+  OmWString conf_path = Om_concatPaths(this->_home, L"config.xml");
 
   if(!this->_xml.load(conf_path, OM_XMAGIC_APP)) {
 
@@ -125,7 +156,9 @@ bool OmModMan::init(const char* arg)
       // this is not a fatal error, but this will surely be a problem...
       OmWString error_str = Om_errInit(L"Configuration file", conf_path, this->_xml.lastErrorStr());
       this->_log(OM_LOG_WRN, L"", error_str);
+#ifdef _WIN32
       Om_dlgBox_wrn(L"Initialization error", L"Mod Manager initialization error:", error_str);
+#endif
     }
 
     // default icons size
@@ -167,6 +200,7 @@ bool OmModMan::init(const char* arg)
 
       if(OM_RESULT_OK != this->openHub(path_ls[i], false, true)) {
 
+#ifdef _WIN32
         Om_dlgBox_okl(nullptr, L"Hub startup load", IDI_DLG_ERR, L"Startup Hub open failed",
                       path_ls[i], this->lastError());
 
@@ -176,6 +210,11 @@ bool OmModMan::init(const char* arg)
 
           remv_ls.push_back(path_ls[i]);
         }
+#else
+        // On POSIX, log the error and remove invalid startup hubs automatically
+        this->_log(OM_LOG_WRN, L"Manager.init", L"Startup Hub open failed: " + path_ls[i]);
+        remv_ls.push_back(path_ls[i]);
+#endif
       }
     }
 
@@ -194,7 +233,7 @@ bool OmModMan::init(const char* arg)
   }
 
   // load the Hub file passed as argument if any
-  if(strlen(arg)) {
+  if(arg && strlen(arg)) {
 
     // try to open
     OmResult result = this->openArg(arg, true);
@@ -208,7 +247,11 @@ bool OmModMan::init(const char* arg)
         path.erase(0, 1); path.pop_back();
       }
 
+#ifdef _WIN32
       Om_dlgBox_err(L"Error opening file", L"Unable to open file \""+path+L"\":", this->lastError());
+#else
+      this->_log(OM_LOG_ERR, L"Manager.init", L"Unable to open file: " + path);
+#endif
     }
   }
 
@@ -548,10 +591,16 @@ void OmModMan::loadDefaultLocation(OmWString& path)
 
   } else {
 
+#ifdef _WIN32
     wchar_t psz_path[OM_MAX_PATH];
     SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, SHGFP_TYPE_CURRENT, psz_path);
 
     path = psz_path;
+#else
+    // POSIX: use HOME as default location
+    const char* home_env = getenv("HOME");
+    path = (home_env && strlen(home_env)) ? Om_toUTF16(home_env) : L".";
+#endif
   }
 }
 
@@ -857,11 +906,15 @@ void OmModMan::closeHub(int32_t index)
       return;
 
     index = this->_active_hub;
-
-    this->_active_hub = -1;
   }
 
   if(index < static_cast<int>(this->_hub_list.size())) {
+
+    // disable library notifications from the hub being closed if it is active
+    if(index == this->_active_hub) {
+      this->_modlib_notify_enable(false);
+      this->_netlib_notify_enable(false);
+    }
 
     this->_log(OM_LOG_OK, L"Manager.closeHub", this->_hub_list[index]->home());
 
@@ -870,6 +923,12 @@ void OmModMan::closeHub(int32_t index)
     delete _hub_list[index];
 
     this->_hub_list.erase(this->_hub_list.begin() + index);
+
+    // adjust active hub index after erase
+    if(this->_active_hub > index)
+      this->_active_hub--;
+    else if(this->_active_hub == index)
+      this->_active_hub = -1;
   }
 
   // the last loaded context become the active one
@@ -1087,7 +1146,15 @@ void OmModMan::_log(unsigned level, const OmWString& origin, const OmWString& de
 {
   // get local time
   int t_h, t_m, t_s;
+#ifdef _WIN32
   Om_getTime(&t_s, &t_m, &t_h);
+#else
+  time_t raw_time = time(nullptr);
+  struct tm* time_info = localtime(&raw_time);
+  t_h = time_info->tm_hour;
+  t_m = time_info->tm_min;
+  t_s = time_info->tm_sec;
+#endif
 
   wchar_t hour[32];
   swprintf(hour, 32, L"[%02d:%02d:%02d]", t_h, t_m, t_s);
@@ -1122,11 +1189,16 @@ void OmModMan::_log(unsigned level, const OmWString& origin, const OmWString& de
   // write to log file
   if(this->_log_hfile) {
 
-    DWORD wb;
-
     OmCString utf8_entry = Om_toUTF8(log_entry);
 
+#ifdef _WIN32
+    DWORD wb;
     WriteFile(this->_log_hfile, utf8_entry.c_str(), utf8_entry.size(), &wb, nullptr);
+#else
+    std::ofstream* log_stream = static_cast<std::ofstream*>(this->_log_hfile);
+    log_stream->write(utf8_entry.c_str(), utf8_entry.size());
+    log_stream->flush();
+#endif
   }
 
   this->_log_str += log_entry;
@@ -1139,4 +1211,12 @@ void OmModMan::_error(const OmWString& origin, const OmWString& detail)
 {
   this->_lasterr = detail;
   this->_log(OM_LOG_ERR, origin, detail);
+}
+
+///
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///
+void OmModMan::log(unsigned level, const OmWString& origin, const OmWString& detail)
+{
+  this->_log(level, origin, detail);
 }
