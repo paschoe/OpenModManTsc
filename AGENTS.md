@@ -33,7 +33,7 @@ cmake --build build-omm-foundation --config Debug --parallel
 ctest --test-dir build-omm-foundation -C Debug --output-on-failure
 ```
 
-GitHub Actions uses `lukka/run-vcpkg@v11` with baseline `42b4d1e6837c17c1208345c539dc3589fa184084` and the `x64-linux`/`x64-windows-static` triplets. Run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317) for commit `0e04854` passed both jobs and all 10 fixture groups on each platform. Inspect the actual Actions output before claiming verification for any later commit; this result does not cover `OmModPack`, the full domain, LZMA2/XZ, or the GUI.
+GitHub Actions uses `lukka/run-vcpkg@v11` with baseline `42b4d1e6837c17c1208345c539dc3589fa184084` and the `x64-linux`/`x64-windows-static` triplets. Run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317) for commit `0e04854` passed both jobs and all 10 fixture groups on each platform. Cleanup run [52103656547](https://github.com/paschoe/OpenModManTsc/actions/runs/52103656547) for commit `be322e8` also passed both jobs with the simplified workflow. Inspect the actual Actions output before claiming verification for any later commit; these results do not cover `OmModPack`, the full domain, LZMA2/XZ, or the GUI.
 
 If only zstd is unavailable, offer the intentional reduced configuration `-DOM_ENABLE_ZSTD=OFF` in the same fresh directory. The current fixture test is `omm_port_tests`, with 10 groups. Direct Linux normal and ASan/UBSan builds passed 10/10 on 2026-12-27. Retain the exact command/output with any future verification claim rather than inferring coverage for later changes.
 

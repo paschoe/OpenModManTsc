@@ -24,7 +24,7 @@ cmake --build build-omm --config Debug --parallel
 ctest --test-dir build-omm -C Debug --output-on-failure
 ```
 
-GitHub Actions uses the same manifest on Linux (`x64-linux`) and Windows (`x64-windows-static`). Run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317) for commit `0e04854` passed both jobs, with all 10 fixture groups passing on each platform.
+GitHub Actions uses the same manifest on Linux (`x64-linux`) and Windows (`x64-windows-static`). Run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317) for commit `0e04854` passed both jobs, with all 10 fixture groups passing on each platform. The simplified workflow also passed both jobs in cleanup run [52103656547](https://github.com/paschoe/OpenModManTsc/actions/runs/52103656547) for commit `be322e8`.
 
 If only the zstd development package is missing, use an intentionally reduced build:
 

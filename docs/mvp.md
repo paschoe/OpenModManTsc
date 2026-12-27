@@ -63,7 +63,7 @@ cmake --build build-omm --config Debug --parallel
 ctest --test-dir build-omm -C Debug --output-on-failure
 ```
 
-The GitHub Actions workflow applies the same manifest with `x64-linux` and `x64-windows-static`. Run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317) for commit `0e04854` passed both jobs; each job completed configure, build, and test and reported `100% tests passed, 0 tests failed out of 1` and `10/10 tests passed`.
+The GitHub Actions workflow applies the same manifest with `x64-linux` and `x64-windows-static`. Run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317) for commit `0e04854` passed both jobs; each job completed configure, build, and test and reported `100% tests passed, 0 tests failed out of 1` and `10/10 tests passed`. After removal of the temporary verbose-log wrapper, cleanup run [52103656547](https://github.com/paschoe/OpenModManTsc/actions/runs/52103656547) for commit `be322e8` also reported overall success and successful Linux and Windows jobs.
 
 If only zstd is unavailable:
 
@@ -93,6 +93,6 @@ GitHub Actions run [52103015317](https://github.com/paschoe/OpenModManTsc/action
 - `build-and-test (ubuntu-latest, x64-linux)`: every step succeeded; CTest passed 1/1 and the fixture reported 10/10 groups.
 - `build-and-test (windows-latest, x64-windows-static)`: every step succeeded; CTest passed 1/1 and the fixture reported 10/10 groups.
 
-This verifies the portable foundation fixtures with vcpkg-provided zlib, liblzma, and zstd on both CI platforms, including deflate, LZMA, and Zstd archive roundtrips and the canonical hash/collision vectors. It does not verify a local Windows host, LZMA2/XZ, `OmModPack`, the full OMM domain, or the wxWidgets GUI.
+This verifies the portable foundation fixtures with vcpkg-provided zlib, liblzma, and zstd on both CI platforms, including deflate, LZMA, and Zstd archive roundtrips and the canonical hash/collision vectors. The final cleanup changed only the workflow output handling and documentation, not the test source; its public job pages confirm successful Test steps but do not expose the fixture totals without signing in. The final run does not verify a local Windows host, LZMA2/XZ, `OmModPack`, the full OMM domain, or the wxWidgets GUI.
 
 `OmModPack.cpp` contains updated capacity arguments at all five in-repository memory-extraction call sites, but its direct syntax check is blocked by the existing Win32-only include chain. It is not part of `omm_core` and has not been compiled or linked in the sandbox, host, or CI build. The wxWidgets target likewise remains unbuilt. Rerun the fresh host commands after later changes and record their observed results here.
