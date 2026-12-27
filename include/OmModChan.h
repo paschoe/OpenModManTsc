@@ -21,14 +21,28 @@
 
 #include "OmUtilFs.h"           //< OM_ACCESS_*
 
+#ifdef _WIN32
 #include "OmDirNotify.h"
+#else
+#include "OmDirNotifyPosix.h"
+#endif
 
 #include "OmXmlConf.h"
-#include "OmConnect.h"
 #include "OmModChanBase.h"
+#include "OmModHubBase.h"
 #include "OmModPack.h"
+
+#ifdef _WIN32
 #include "OmNetPack.h"
 #include "OmNetRepo.h"
+#else
+class OmNetPack;
+class OmNetRepo;
+typedef std::vector<OmNetPack*> OmPNetPackArray;
+typedef std::deque<OmNetPack*> OmPNetPackQueue;
+typedef std::vector<OmNetRepo*> OmPNetRepoArray;
+typedef std::deque<OmNetRepo*> OmPNetRepoQueue;
+#endif
 
 class OmModHub;
 
@@ -46,7 +60,11 @@ class OmModChan : public OmModChanBase
     ///
     /// Default constructor.
     ///
+#ifdef _WIN32
     OmModChan(OmModHub* pModHub);
+#else
+    OmModChan(OmModHubBase* pModHub);
+#endif
 
     /// \brief Destructor.
     ///
@@ -540,6 +558,7 @@ class OmModChan : public OmModChanBase
     ///
     bool hasBackupData();
 
+#ifdef _WIN32
     /// \brief Clear Metwork Library
     ///
     /// Clear the Network Mod Library list.
@@ -867,6 +886,41 @@ class OmModChan : public OmModChanBase
     size_t queriesQueueSize() const {
       return this->_query_queue.size();
     }
+
+#else
+    void clearNetLibrary() {}
+    bool refreshNetLibrary() { return false; }
+    size_t netpackCount() const { return 0; }
+    OmNetPack* getNetpack(size_t) const { return nullptr; }
+    OmNetPack* findNetpack(uint64_t) const { return nullptr; }
+    OmNetPack* findNetpack(const OmWString&) const { return nullptr; }
+    int32_t indexOfNetpack(const OmNetPack*) const { return -1; }
+    OmNetPack* findNetDepend(const OmWString&) const { return nullptr; }
+    bool hasMissingDepend(const OmNetPack*) const { return false; }
+    void getDepends(const OmNetPack*, OmPNetPackArray*, OmWStringArray*) const {}
+    void prepareDownloads(const OmPNetPackArray&, OmPNetPackArray*, OmWStringArray*, OmWStringArray*, OmWStringArray*) const {}
+    void startDownloads(const OmPNetPackArray& selection, Om_beginCb = nullptr, Om_downloadCb = nullptr, Om_resultCb result_cb = nullptr, Om_notifyCb notify_cb = nullptr, void* user_ptr = nullptr);
+    void stopDownloads() {}
+    void stopDownload(size_t) {}
+    uint32_t downloadsProgress() const { return 0; }
+    size_t downloadQueueSize() const { return 0; }
+    void queueSupersede(const OmPNetPackArray& selection, Om_beginCb = nullptr, Om_progressCb = nullptr, Om_resultCb result_cb = nullptr, Om_notifyCb notify_cb = nullptr, void* user_ptr = nullptr);
+    void abortSupersede() {}
+    uint32_t supersedeProgress() const { return 0; }
+    size_t supersedeQueueSize() const { return 0; }
+    void sortNetLibrary() {}
+    void setNetLibrarySort(OmSort) {}
+    bool lockedNetLibrary() const { return false; }
+    bool addRepository(const OmWString&, const OmWString&);
+    void removeRepository(size_t) {}
+    size_t repositoryCount() const { return 0; }
+    OmNetRepo* getRepository(size_t) const { return nullptr; }
+    int32_t indexOfRepository(OmNetRepo*) const { return -1; }
+    void queueQueries(const OmPNetRepoArray& selection, Om_beginCb = nullptr, Om_resultCb result_cb = nullptr, Om_notifyCb notify_cb = nullptr, void* user_ptr = nullptr);
+    void abortQueries() {}
+    uint32_t queriesProgress() const { return 0; }
+    size_t queriesQueueSize() const { return 0; }
+#endif
 
     /// \brief Check whether is valid.
     ///
@@ -1392,9 +1446,15 @@ class OmModChan : public OmModChanBase
     ///
     /// Return affiliated Mod Hub.
     ///
+#ifdef _WIN32
     OmModHub* ModHub() const {
+      return static_cast<OmModHub*>(this->_Modhub);
+    }
+#else
+    OmModHubBase* ModHub() const {
       return this->_Modhub;
     }
+#endif
 
     /// \brief Get last error string.
     ///
@@ -1417,7 +1477,7 @@ class OmModChan : public OmModChanBase
   private: ///          - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
     // related objects
-    OmModHub*             _Modhub;
+    OmModHubBase*        _Modhub;
 
     // XML definition
     OmXmlConf             _xml;
@@ -1449,6 +1509,7 @@ class OmModChan : public OmModChanBase
 
     int32_t               _modpack_list_sort;
 
+#ifdef _WIN32
     // network library
     OmPNetPackArray       _netpack_list;
 
@@ -1456,19 +1517,24 @@ class OmModChan : public OmModChanBase
 
     // repositories
     OmPNetRepoArray       _repository_list;
+#endif
 
     // library monitoring
     OmDirNotify           _monitor;
 
+#ifdef _WIN32
     static void           _monitor_notify_fn(void*, OmNotify, uint64_t);
+#endif
 
     Om_notifyCb           _modpack_notify_cb;
 
     void*                 _modpack_notify_ptr;
 
+#ifdef _WIN32
     Om_notifyCb           _netpack_notify_cb;
 
     void*                 _netpack_notify_ptr;
+#endif
 
     // mod-operations helper functions
     void                  _get_modops_depends(const OmModPack*, OmPModPackArray*, OmWStringArray*) const;
@@ -1481,14 +1547,18 @@ class OmModChan : public OmModChanBase
 
     void                  _get_missing_depends(const OmModPack*, OmWStringArray*) const;
 
+#ifdef _WIN32
     void                  _get_source_downloads(const OmModPack*, OmPNetPackArray*, OmWStringArray*) const;
 
     void                  _get_replace_breaking(const OmNetPack*, OmWStringArray*) const;
+#endif
 
     // threads management
     bool                  _locked_mod_library;
 
+#ifdef _WIN32
     bool                  _locked_net_library;
+#endif
 
     // mods install/restore
     bool                  _modops_abort;
@@ -1503,11 +1573,19 @@ class OmModChan : public OmModChanBase
 
     uint32_t              _modops_percent;
 
+#ifdef _WIN32
     static DWORD WINAPI   _modops_run_fn(void*);
+#else
+    static uint32_t       _modops_run_fn(void*);
+#endif
 
     static bool           _modops_progress_fn(void*, size_t, size_t, uint64_t);
 
+#ifdef _WIN32
     static VOID WINAPI    _modops_end_fn(void*,uint8_t);
+#else
+    static void           _modops_end_fn(void*,uint8_t);
+#endif
 
     Om_beginCb            _modops_begin_cb;
 
@@ -1519,6 +1597,7 @@ class OmModChan : public OmModChanBase
 
     void*                 _modops_user_ptr;
 
+#ifdef _WIN32
     // mods download stuff
     bool                  _download_abort;
 
@@ -1608,6 +1687,8 @@ class OmModChan : public OmModChanBase
 
     void*                 _query_user_ptr;
 
+#endif
+
     // channel options
     bool                  _library_devmode;
 
@@ -1650,11 +1731,14 @@ class OmModChan : public OmModChanBase
     static bool           _compare_mod_stat(const OmModPack* a, const OmModPack* b);
     static bool           _compare_mod_vers(const OmModPack* a, const OmModPack* b);
     static bool           _compare_mod_cate(const OmModPack* a, const OmModPack* b);
+#ifdef _WIN32
     static bool           _compare_net_name(const OmNetPack* a, const OmNetPack* b);
     static bool           _compare_net_stat(const OmNetPack* a, const OmNetPack* b);
     static bool           _compare_net_vers(const OmNetPack* a, const OmNetPack* b);
     static bool           _compare_net_cate(const OmNetPack* a, const OmNetPack* b);
     static bool           _compare_net_size(const OmNetPack* a, const OmNetPack* b);
+
+#endif
 
     // logs and errors
     void                  _log(unsigned level, const OmWString& origin, const OmWString& detail) const;

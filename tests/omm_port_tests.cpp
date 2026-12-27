@@ -1,5 +1,6 @@
 #include "OmBaseApp.h"
 #include "OmArchive.h"
+#include "OmModChan.h"
 #include "OmModChanBase.h"
 #include "OmModHubBase.h"
 #include "OmModPack.h"
@@ -244,7 +245,11 @@ void testFilesystemInterface()
   const OmWString unsupported = Om_concatPaths(root, L"unsupported.bin");
   expect(Om_moveToTrash(unsupported) != 0 && Om_pathExists(unsupported) == false,
     "OMM trash fallback did not fail explicitly");
-  expect(!Om_checkAccess(root, OM_ACCESS_DIR_READ), "OMM access mask reported unsupported access as granted");
+  expect(Om_checkAccess(root, OM_ACCESS_DIR_READ), "OMM POSIX access check denied read on a readable directory");
+  expect(Om_checkAccess(root, OM_ACCESS_DIR_READ | OM_ACCESS_DIR_WRITE),
+    "OMM POSIX access check denied read/write on a writable directory");
+  expect(!Om_checkAccess(Om_concatPaths(root, L"nonexistent"), OM_ACCESS_DIR_READ),
+    "OMM POSIX access check granted access to a nonexistent path");
   expect(Om_getErrorStr(0) == L"Success", "OMM success error formatting failed");
   expect(!Om_getErrorStr(ENOENT).empty() && Om_getErrorStr(ENOENT) != L"Success",
     "OMM POSIX error formatting failed");
@@ -822,6 +827,9 @@ private:
 class TestModHub : public OmModHubBase
 {
 public:
+  const OmWString& home() const override { return _home; }
+  void setHome(const OmWString& home) { _home = home; }
+
   OmModChanBase* findChannel(const OmWString& uuid) const override
   {
     for(OmModChanBase* chan : _chans) {
@@ -836,6 +844,7 @@ public:
   void addChannel(OmModChanBase* chan) { _chans.push_back(chan); }
 
 private:
+  OmWString _home;
   std::vector<OmModChanBase*> _chans;
 };
 
@@ -1102,6 +1111,159 @@ void testBackupRejectsMalformedHash()
   expect(pack2.hasBackup(), "OMM package has no backup after valid parse");
   expect(pack2.iden() == L"Route_Pack v1.2", "OMM package backup identity changed");
 }
+
+#ifndef _WIN32
+/// \brief Concrete OmModChan fixture — POSIX only.
+///
+/// Exercises the real OmModChan (not the TestModChan stub) against
+/// temporary directories: XML open, default Library/Backup creation,
+/// library scanning, synchronous install, and restore.
+void testConcreteChannelRoundtrip()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+
+  // Hub home directory (parent of the channel definition)
+  const fs::path hubHome = temp.path("hub");
+  fs::create_directories(hubHome);
+
+  TestModHub hub;
+  hub.setHome(widePath(hubHome));
+
+  // Target installation directory with a pre-existing file
+  const fs::path targetDir = temp.path("target");
+  fs::create_directories(targetDir / "Assets" / "Route");
+  writeFile(targetDir / "Assets" / "Route" / "route.bin", "ORIGINAL route content\n");
+
+  // Channel definition file inside the hub home
+  const fs::path chanDir = hubHome / "TestChannel";
+  fs::create_directories(chanDir);
+  const fs::path chanXmlPath = chanDir / "channel.omx";
+  {
+    OmXmlConf xml(OM_XMAGIC_CHN);
+    xml.addChild(L"uuid").setContent(L"{test-channel-concrete}");
+    xml.addChild(L"title").setContent(L"Test Channel");
+    xml.addChild(L"install").setContent(widePath(targetDir));
+    // Use directory-mode backup (level < 0) so no compression is needed
+    OmXmlNode comp = xml.addChild(L"backup_comp");
+    comp.setAttr(L"method", -1);
+    comp.setAttr(L"level", -1);
+    expect(xml.save(widePath(chanXmlPath)), "OMM channel XML fixture creation failed");
+  }
+
+  OmModChan chan(&hub);
+  expect(chan.open(widePath(chanXmlPath)), "OMM concrete channel open failed");
+  expect(chan.valid(), "OMM concrete channel is not valid after open");
+  expect(chan.uuid() == L"{test-channel-concrete}", "OMM concrete channel UUID changed");
+  expect(chan.title() == L"Test Channel", "OMM concrete channel title changed");
+  expect(chan.targetPath() == widePath(targetDir), "OMM concrete channel target path changed");
+
+  // Default Library and Backup directories should have been created
+  const OmWString expectedLib = Om_concatPaths(widePath(chanDir), OM_MODCHAN_MODLIB_DIR);
+  const OmWString expectedBck = Om_concatPaths(widePath(chanDir), OM_MODCHAN_BACKUP_DIR);
+  expect(chan.libraryPath() == expectedLib, "OMM concrete channel default library path changed");
+  expect(chan.backupPath() == expectedBck, "OMM concrete channel default backup path changed");
+  expect(Om_isDir(chan.libraryPath()), "OMM concrete channel default Library directory was not created");
+  expect(Om_isDir(chan.backupPath()), "OMM concrete channel default Backup directory was not created");
+
+  // Place a directory-mode package source in the Library
+  const fs::path libDir = chanDir / "Library";
+  const fs::path packSrcDir = libDir / "Route_Pack v1.2";
+  fs::create_directories(packSrcDir / "Assets" / "Route");
+  writeFile(packSrcDir / "Assets" / "Route" / "route.bin", "MODDED route content\n");
+  writeFile(packSrcDir / "Assets" / "Route" / "new.bin", "brand new file\n");
+
+  // Enable devmode so directory sources are scanned
+  chan.setLibraryDevmod(true);
+  chan.reloadModLibrary();
+
+  expect(chan.modpackCount() == 1, "OMM concrete channel library scan did not find the package");
+  OmModPack* pack = chan.findModpack(L"Route_Pack v1.2");
+  expect(pack != nullptr, "OMM concrete channel findModpack by identity failed");
+  expect(pack->hasSource(), "OMM concrete channel package has no source after scan");
+  expect(!pack->hasBackup(), "OMM concrete channel package unexpectedly has backup before install");
+
+  // Synchronous install via execModOps
+  OmPModPackArray selection;
+  selection.push_back(pack);
+  const OmResult installResult = chan.execModOps(selection);
+  expect(installResult == OM_RESULT_OK, "OMM concrete channel execModOps install failed");
+
+  // Verify target was modified
+  expect(readFile(targetDir / "Assets" / "Route" / "route.bin") == "MODDED route content\n",
+    "OMM concrete channel install did not overwrite the target file");
+  expect(readFile(targetDir / "Assets" / "Route" / "new.bin") == "brand new file\n",
+    "OMM concrete channel install did not create the new target file");
+
+  // Verify backup was created
+  expect(pack->hasBackup(), "OMM concrete channel package has no backup after install");
+  expect(chan.hasBackupData(), "OMM concrete channel hasBackupData returned false after install");
+
+  // Synchronous restore via execModOps (same call toggles install/restore)
+  const OmResult restoreResult = chan.execModOps(selection);
+  expect(restoreResult == OM_RESULT_OK, "OMM concrete channel execModOps restore failed");
+
+  // Verify target was restored
+  expect(readFile(targetDir / "Assets" / "Route" / "route.bin") == "ORIGINAL route content\n",
+    "OMM concrete channel restore did not recover the original file");
+  expect(!fs::exists(targetDir / "Assets" / "Route" / "new.bin"),
+    "OMM concrete channel restore did not remove the added file");
+
+  chan.close();
+  expect(!chan.valid(), "OMM concrete channel remained valid after close");
+  expect(chan.modpackCount() == 0, "OMM concrete channel retained modpacks after close");
+}
+
+/// \brief Verify POSIX explicit-failure stubs for unported async/network ops.
+void testConcreteChannelUnsupportedOps()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+
+  const fs::path hubHome = temp.path("hub");
+  fs::create_directories(hubHome);
+
+  TestModHub hub;
+  hub.setHome(widePath(hubHome));
+
+  const fs::path targetDir = temp.path("target");
+  fs::create_directories(targetDir);
+
+  const fs::path chanDir = hubHome / "TestChannel";
+  fs::create_directories(chanDir);
+  const fs::path chanXmlPath = chanDir / "channel.omx";
+  {
+    OmXmlConf xml(OM_XMAGIC_CHN);
+    xml.addChild(L"uuid").setContent(L"{test-channel-unsupported}");
+    xml.addChild(L"title").setContent(L"Test Channel");
+    xml.addChild(L"install").setContent(widePath(targetDir));
+    expect(xml.save(widePath(chanXmlPath)), "OMM unsupported-ops channel XML fixture creation failed");
+  }
+
+  OmModChan chan(&hub);
+  expect(chan.open(widePath(chanXmlPath)), "OMM unsupported-ops channel open failed");
+
+  // queueModOps must abort explicitly on POSIX (no worker thread)
+  bool gotAbort = false;
+  auto resultCb = [](void* user, OmResult result, uint64_t) {
+    if(result == OM_RESULT_ABORT)
+      *static_cast<bool*>(user) = true;
+  };
+  OmPModPackArray emptySelection;
+  chan.queueModOps(emptySelection, nullptr, nullptr, resultCb, nullptr, &gotAbort);
+  // Empty selection: no per-item callback, but the call must not crash or pretend to queue
+  expect(chan.modOpsQueueSize() == 0, "OMM POSIX queueModOps pretended to queue operations");
+
+  // Network stubs must report empty/false, not crash
+  expect(chan.netpackCount() == 0, "OMM POSIX netpackCount did not return 0");
+  expect(chan.repositoryCount() == 0, "OMM POSIX repositoryCount did not return 0");
+  expect(!chan.refreshNetLibrary(), "OMM POSIX refreshNetLibrary did not return false");
+  expect(chan.getNetpack(0) == nullptr, "OMM POSIX getNetpack did not return nullptr");
+  expect(!chan.lockedNetLibrary(), "OMM POSIX lockedNetLibrary did not return false");
+
+  chan.close();
+}
+#endif // _WIN32
 }
 
 int main()
@@ -1121,7 +1283,11 @@ int main()
     {"OMM package backup/restore roundtrip", testPackageBackupRestoreRoundtrip},
     {"OMM preset setup lists", testPresetSetupLists},
     {"OMM preset repair drops ghost references", testPresetRepairDropsGhostReferences},
-    {"OMM backup rejects malformed hash", testBackupRejectsMalformedHash}
+    {"OMM backup rejects malformed hash", testBackupRejectsMalformedHash},
+#ifndef _WIN32
+    {"OMM concrete channel roundtrip", testConcreteChannelRoundtrip},
+    {"OMM concrete channel unsupported ops", testConcreteChannelUnsupportedOps}
+#endif
   };
 
   std::size_t failures = 0;

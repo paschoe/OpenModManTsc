@@ -34,6 +34,9 @@ class OmModHubBase
 
     virtual ~OmModHubBase() {}
 
+    /// \brief Get Mod Hub home directory.
+    virtual const OmWString& home() const = 0;
+
     /// \brief Find Mod Channel by UUID.
     virtual OmModChanBase* findChannel(const OmWString& uuid) const = 0;
 

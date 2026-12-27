@@ -55,8 +55,13 @@
 
 #define OM_MODHUB_MODPSET_DIR     L".Presets"
 
+#ifdef _WIN32
 #define OM_MODCHAN_BACKUP_DIR     L"\\Backup"
 #define OM_MODCHAN_MODLIB_DIR     L"\\Library"
+#else
+#define OM_MODCHAN_BACKUP_DIR     L"Backup"
+#define OM_MODCHAN_MODLIB_DIR     L"Library"
+#endif
 
 #define OM_MODPACK_THUMB_SIZE     128
 

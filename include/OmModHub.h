@@ -130,7 +130,7 @@ class OmModHub : public OmModHubBase
     ///
     /// \return Mod Hub home directory.
     ///
-    const OmWString& home() const {
+    const OmWString& home() const override {
       return this->_home;
     }
 

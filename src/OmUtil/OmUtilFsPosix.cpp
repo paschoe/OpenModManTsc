@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iterator>
 #include <system_error>
+#include <unistd.h>
 
 namespace
 {
@@ -337,9 +338,21 @@ int Om_moveToTrash(const OmWString&)
   return -1;
 }
 
-bool Om_checkAccess(const OmWString&, unsigned)
+bool Om_checkAccess(const OmWString& path, unsigned mask)
 {
-  return false;
+  // POSIX access() mode bits: R_OK=4, W_OK=2, X_OK=1, F_OK=0
+  // OM_ACCESS_* masks are defined to match these bits on POSIX.
+  int mode = F_OK;
+  if(mask & OM_ACCESS_DIR_READ)   mode |= R_OK;
+  if(mask & OM_ACCESS_DIR_WRITE)  mode |= W_OK;
+  if(mask & OM_ACCESS_FILE_EXEC)  mode |= X_OK;
+
+  // For directories, also require X_OK (traverse) when reading or writing
+  std::error_code ec;
+  if(fs::is_directory(pathOf(path), ec) && (mode & (R_OK | W_OK)))
+    mode |= X_OK;
+
+	return ::access(pathOf(path).c_str(), mode) == 0;
 }
 
 OmCString Om_loadPlainText(const OmWString& path)

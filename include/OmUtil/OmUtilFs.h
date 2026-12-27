@@ -370,13 +370,18 @@ int Om_moveToTrash(const OmWString& path);
 ///
 #define OM_ACCESS_FILE_WRITE   (FILE_WRITE_DATA|FILE_APPEND_DATA|FILE_WRITE_ATTRIBUTES)
 #else
-// Access masks are Win32-specific. Portable callers must use path-based
-// operations until a native access-check adapter is available.
-#define OM_ACCESS_DIR_READ     0u
-#define OM_ACCESS_DIR_WRITE    0u
-#define OM_ACCESS_FILE_EXEC    0u
-#define OM_ACCESS_FILE_READ    0u
-#define OM_ACCESS_FILE_WRITE   0u
+// POSIX access masks map to the access() syscall mode bits.
+// DIR_READ  -> R_OK (read directory listing)
+// DIR_WRITE -> W_OK (create/rename entries in directory)
+// FILE_EXEC -> X_OK (execute file / traverse directory)
+// FILE_READ -> R_OK (read file content)
+// FILE_WRITE-> W_OK (write file content)
+// A combined DIR read+write check also requires X_OK (traverse).
+#define OM_ACCESS_DIR_READ     0x4u  // R_OK
+#define OM_ACCESS_DIR_WRITE    0x2u  // W_OK
+#define OM_ACCESS_FILE_EXEC    0x1u  // X_OK
+#define OM_ACCESS_FILE_READ    0x4u  // R_OK
+#define OM_ACCESS_FILE_WRITE   0x2u  // W_OK
 #endif
 
 /// \brief check file or directory permission

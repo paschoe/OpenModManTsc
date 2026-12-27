@@ -15,6 +15,7 @@
   along with Open Mod Manager. If not, see <http://www.gnu.org/licenses/>.
 */
 #include <algorithm>            //< std::find
+#include <cwctype>             //< towupper
 
 #include "OmBaseApp.h"
 
@@ -27,12 +28,14 @@
 
 #include "OmArchive.h"          //< Archive compression methods / level
 
+#ifdef _WIN32
 #include "OmModMan.h"
 #include "OmModHub.h"
 #include "OmNetRepo.h"
+#include "OmNetPack.h"
+#endif
 
 #include "OmModPack.h"
-#include "OmNetPack.h"
 
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmModChan.h"
@@ -40,19 +43,29 @@
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#ifdef _WIN32
 OmModChan::OmModChan(OmModHub* ModHub) :
+#else
+OmModChan::OmModChan(OmModHubBase* ModHub) :
+#endif
   _Modhub(ModHub),
   _index(0),
   _cust_library_path(false),
   _cust_backup_path(false),
   _modpack_list_sort(OM_SORT_NAME),
+#ifdef _WIN32
   _netpack_list_sort(OM_SORT_NAME),
+#endif
   _modpack_notify_cb(nullptr),
   _modpack_notify_ptr(nullptr),
+#ifdef _WIN32
   _netpack_notify_cb(nullptr),
   _netpack_notify_ptr(nullptr),
+#endif
   _locked_mod_library(false),
+#ifdef _WIN32
   _locked_net_library(false),
+#endif
   _modops_abort(false),
   _modops_hth(nullptr),
   _modops_hwo(nullptr),
@@ -63,6 +76,7 @@ OmModChan::OmModChan(OmModHub* ModHub) :
   _modops_result_cb(nullptr),
   _modops_notify_cb(nullptr),
   _modops_user_ptr(nullptr),
+#ifdef _WIN32
   _download_abort(false),
   _download_dones(0),
   _download_percent(0),
@@ -92,6 +106,7 @@ OmModChan::OmModChan(OmModHub* ModHub) :
   _query_result_cb(nullptr),
   _query_notify_cb(nullptr),
   _query_user_ptr(nullptr),
+#endif
   _library_devmode(true),
   _library_showhidden(false),
   _library_cleanunins(false),
@@ -110,8 +125,10 @@ OmModChan::OmModChan(OmModHub* ModHub) :
   _down_max_thread(0),
   _layout_repositories_span(70)
 {
+#ifdef _WIN32
   // set parameters for library monitor
   this->_monitor.setCallback(OmModChan::_monitor_notify_fn, this);
+#endif
 }
 
 ///
@@ -130,6 +147,7 @@ void OmModChan::close()
   // stop library monitoring
   this->_monitor.stopMonitor();
 
+#ifdef _WIN32
   // stop and clear ModOps thread
   if(this->_modops_hth) {
     this->_modops_abort = true;
@@ -166,6 +184,8 @@ void OmModChan::close()
       Sleep(50);
   }
 
+#endif
+
   this->_lasterr.clear();
 
   this->_xml.clear();
@@ -181,21 +201,27 @@ void OmModChan::close()
 
   this->clearModLibrary();
   this->_modpack_list_sort = OM_SORT_NAME;
+#ifdef _WIN32
   this->clearNetLibrary();
   this->_netpack_list_sort = OM_SORT_NAME;
 
   for(size_t i = 0; i < this->_repository_list.size(); ++i)
     delete this->_repository_list[i];
   this->_repository_list.clear();
+#endif
 
   this->_modpack_notify_cb = nullptr;
   this->_modpack_notify_ptr = nullptr;
 
+#ifdef _WIN32
   this->_netpack_notify_cb = nullptr;
   this->_netpack_notify_ptr = nullptr;
+#endif
 
   this->_locked_mod_library = false;
+#ifdef _WIN32
   this->_locked_net_library = false;
+#endif
 
   this->_modops_abort = false;
   this->_modops_dones = 0;
@@ -207,6 +233,7 @@ void OmModChan::close()
   this->_modops_notify_cb = nullptr;
   this->_modops_user_ptr = nullptr;
 
+#ifdef _WIN32
   this->_download_abort = false;
   this->_download_dones = 0;
   this->_download_percent = 0;
@@ -238,6 +265,8 @@ void OmModChan::close()
   this->_query_result_cb = nullptr;
   this->_query_notify_cb = nullptr;
   this->_query_user_ptr = nullptr;
+
+#endif
 
   this->_cust_library_path = false;
   this->_library_devmode = true;
@@ -314,7 +343,7 @@ bool OmModChan::open(const OmWString& path)
   } else {
 
     // set default Mod library path
-    this->_library_path = this->_home + OM_MODCHAN_MODLIB_DIR;
+    Om_concatPaths(this->_library_path, this->_home, OM_MODCHAN_MODLIB_DIR);
 
     if(!Om_isDir(this->_library_path)) {
       int32_t result = Om_dirCreate(this->_library_path);
@@ -339,7 +368,7 @@ bool OmModChan::open(const OmWString& path)
   } else {
 
     // set default Backup data path
-    this->_backup_path = this->_home + OM_MODCHAN_BACKUP_DIR;
+    Om_concatPaths(this->_backup_path, this->_home, OM_MODCHAN_BACKUP_DIR);
 
     if(!Om_isDir(this->_backup_path)) {
       int32_t result = Om_dirCreate(this->_backup_path);
@@ -436,6 +465,7 @@ bool OmModChan::open(const OmWString& path)
     this->setLibraryCleanUnins(this->_library_cleanunins); //< create default
   }
 
+#ifdef _WIN32
   if(this->_xml.hasChild(L"remotes_sort")) {
     this->_netpack_list_sort = this->_xml.child(L"remotes_sort").attrAsInt(L"sort");
   } else {
@@ -443,6 +473,7 @@ bool OmModChan::open(const OmWString& path)
     this->_xml.addChild(L"remotes_sort").setAttr(L"sort", (int)this->_netpack_list_sort);
     this->_xml.save();
   }
+#endif
 
   // Check warnings options
   if(this->_xml.hasChild(L"warn_options")) {
@@ -494,6 +525,7 @@ bool OmModChan::open(const OmWString& path)
       this->_upgd_rename = false;
     }
 
+#ifdef _WIN32
     OmXmlNodeArray repository_nodes;
     network_node.children(repository_nodes, L"repository");
 
@@ -521,6 +553,7 @@ bool OmModChan::open(const OmWString& path)
       }
 
     }
+#endif
 
     if(network_node.hasChild(L"warn_extra_dnld")) {
       this->_warn_extra_dnld = network_node.child(L"warn_extra_dnld").attrAsInt(L"enable");
@@ -782,6 +815,7 @@ void OmModChan::notifyModLibraryStop()
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+#ifdef _WIN32
 ///
 void OmModChan::notifyNetLibraryStart(Om_notifyCb notify_cb, void* user_ptr)
 {
@@ -800,6 +834,9 @@ void OmModChan::notifyNetLibraryStop()
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+#endif
+
+#ifdef _WIN32
 ///
 void OmModChan::_monitor_notify_fn(void* ptr, OmNotify notify, uint64_t param)
 {
@@ -956,6 +993,8 @@ void OmModChan::_monitor_notify_fn(void* ptr, OmNotify notify, uint64_t param)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#endif
+
 void OmModChan::clearModLibrary()
 {
   if(!this->_modpack_list.empty()) {
@@ -1129,7 +1168,7 @@ bool OmModChan::ghostbusterModPack(const OmModPack* ModPack)
 
     int32_t p = this->indexOfModpack(ModPack);
 
-    if(p != 0) {
+    if(p >= 0) {
 
       // send library changes notifications
       if(this->_modpack_notify_cb)
@@ -1185,7 +1224,9 @@ OmResult OmModChan::addToLibrary(const OmWStringArray& files, Om_progressCb prog
     }
 
     #ifdef DEBUG
+#ifdef _WIN32
     Sleep(100);
+#endif
     #endif // DEBUG
   }
 
@@ -1247,7 +1288,9 @@ OmResult OmModChan::importToLibrary(const OmWStringArray& paths, Om_progressCb p
     }
 
     #ifdef DEBUG
+#ifdef _WIN32
     Sleep(100);
+#endif
     #endif // DEBUG
   }
 
@@ -2021,6 +2064,7 @@ void OmModChan::abortModOps()
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+#ifdef _WIN32
 ///
 void OmModChan::queueModOps(const OmPModPackArray& selection, Om_beginCb begin_cb, Om_progressCb progress_cb, Om_resultCb result_cb, Om_notifyCb notify_cb, void* user_ptr)
 {
@@ -2032,7 +2076,7 @@ void OmModChan::queueModOps(const OmPModPackArray& selection, Om_beginCb begin_c
       this->_log(OM_LOG_WRN, L"queueModOps", L"local library is locked by another operation");
 
       if(result_cb)  // flush all results with abort
-        for(size_t i = 0; i << selection.size(); ++i)
+        for(size_t i = 0; i < selection.size(); ++i)
           result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(selection[i]));
 
       return;
@@ -2081,6 +2125,16 @@ void OmModChan::queueModOps(const OmPModPackArray& selection, Om_beginCb begin_c
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#else
+void OmModChan::queueModOps(const OmPModPackArray& selection, Om_beginCb, Om_progressCb, Om_resultCb result_cb, Om_notifyCb, void* user_ptr)
+{
+  this->_error(L"queueModOps", L"asynchronous Mod-Operations are not supported on this platform; use execModOps");
+  if(result_cb)
+    for(size_t i = 0; i < selection.size(); ++i)
+      result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(selection[i]));
+}
+#endif
+
 OmResult OmModChan::execModOps(const OmPModPackArray& selection, Om_beginCb begin_cb, Om_progressCb progress_cb, Om_resultCb result_cb, void* user_ptr)
 {
   bool invalid_call = false;
@@ -2099,7 +2153,7 @@ OmResult OmModChan::execModOps(const OmPModPackArray& selection, Om_beginCb begi
 
   if(invalid_call) {
     if(result_cb)  // flush all results with abort
-      for(size_t i = 0; i << selection.size(); ++i)
+      for(size_t i = 0; i < selection.size(); ++i)
         result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(selection[i]));
 
     return OM_RESULT_ABORT;
@@ -2134,11 +2188,19 @@ OmResult OmModChan::execModOps(const OmPModPackArray& selection, Om_beginCb begi
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#ifdef _WIN32
 DWORD WINAPI OmModChan::_modops_run_fn(void* ptr)
+#else
+uint32_t OmModChan::_modops_run_fn(void* ptr)
+#endif
 {
   OmModChan* self = static_cast<OmModChan*>(ptr);
 
+#ifdef _WIN32
   DWORD exit_code = OM_RESULT_OK;
+#else
+  uint32_t exit_code = OM_RESULT_OK;
+#endif
 
   #ifdef DEBUG
   std::wcout << "DEBUG => OmModChan::_modops_run_fn : enter\n";
@@ -2253,7 +2315,11 @@ bool OmModChan::_modops_progress_fn(void* ptr, size_t tot, size_t cur, uint64_t 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#ifdef _WIN32
 VOID WINAPI OmModChan::_modops_end_fn(void* ptr, uint8_t fired)
+#else
+void OmModChan::_modops_end_fn(void* ptr, uint8_t fired)
+#endif
 {
   OM_UNUSED(fired);
 
@@ -2269,8 +2335,10 @@ VOID WINAPI OmModChan::_modops_end_fn(void* ptr, uint8_t fired)
   // unlock the local library
   self->_locked_mod_library = false;
 
+#ifdef _WIN32
   //DWORD exit_code = Om_threadExitCode(self->_modops_hth);
   Om_threadClear(self->_modops_hth, self->_modops_hwo);
+#endif
 
   // call notify callback
   if(self->_modops_notify_cb)
@@ -2329,6 +2397,7 @@ bool OmModChan::hasBackupData()
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+#ifdef _WIN32
 ///
 void OmModChan::clearNetLibrary()
 {
@@ -2970,7 +3039,7 @@ void OmModChan::queueSupersede(const OmPNetPackArray& selection, Om_beginCb begi
       this->_log(OM_LOG_WRN, L"queueSupersede", L"local library is locked by another operation");
 
       if(result_cb)  // flush all results with abort
-        for(size_t i = 0; i << selection.size(); ++i)
+        for(size_t i = 0; i < selection.size(); ++i)
           result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(selection[i]));
 
       return;
@@ -3708,6 +3777,38 @@ VOID WINAPI OmModChan::_query_end_fn(void* ptr, uint8_t fired)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#else
+void OmModChan::startDownloads(const OmPNetPackArray& selection, Om_beginCb, Om_downloadCb, Om_resultCb result_cb, Om_notifyCb, void* user_ptr)
+{
+  this->_error(L"startDownloads", L"network downloads are not supported on this platform");
+  if(result_cb)
+    for(size_t i = 0; i < selection.size(); ++i)
+      result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(selection[i]));
+}
+
+void OmModChan::queueSupersede(const OmPNetPackArray& selection, Om_beginCb, Om_progressCb, Om_resultCb result_cb, Om_notifyCb, void* user_ptr)
+{
+  this->_error(L"queueSupersede", L"network upgrades are not supported on this platform");
+  if(result_cb)
+    for(size_t i = 0; i < selection.size(); ++i)
+      result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(selection[i]));
+}
+
+bool OmModChan::addRepository(const OmWString&, const OmWString&)
+{
+  this->_error(L"addRepository", L"network repositories are not supported on this platform");
+  return false;
+}
+
+void OmModChan::queueQueries(const OmPNetRepoArray& selection, Om_beginCb, Om_resultCb result_cb, Om_notifyCb, void* user_ptr)
+{
+  this->_error(L"queueQueries", L"repository queries are not supported on this platform");
+  if(result_cb)
+    for(size_t i = 0; i < selection.size(); ++i)
+      result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(selection[i]));
+}
+#endif
+
 void OmModChan::setTitle(const OmWString& title)
 {
   if(!this->_xml.valid())
@@ -3843,7 +3944,7 @@ OmResult OmModChan::setDefLibraryPath()
   // stop monitoring
   this->_monitor.stopMonitor();
 
-  this->_library_path = this->_home + OM_MODCHAN_MODLIB_DIR;
+  Om_concatPaths(this->_library_path, this->_home, OM_MODCHAN_MODLIB_DIR);
 
   // notify we use default settings
   this->_cust_library_path = false;
