@@ -19,7 +19,7 @@
 
 #ifdef _WIN32
 #include "OmBaseWin.h"        //< WinAPI error constants
-#include <cwstdio>            //< swprintf
+#include <cwchar>             //< swprintf
 #else
 #include <system_error>
 #endif
