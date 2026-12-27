@@ -1,0 +1,9 @@
+{
+  "name": "openmodman-tsc",
+  "version": "0.1.0",
+  "dependencies": [
+    "zlib",
+    "liblzma",
+    "zstd"
+  ]
+}

@@ -47,13 +47,23 @@ The real `koeblv32/2.0.0.xml` incorrectly captured `Content/PlayerProfiles.bin` 
 
 ## Build and test on the host
 
-CMake, CTest, wxWidgets, and compression development headers are unavailable in the agent sandbox. On the host, install zlib, liblzma, and zstd development packages (and wxWidgets only for the optional GUI), then run from the repository root in a fresh build directory:
+CMake, CTest, wxWidgets, and compression development headers are unavailable in the agent sandbox. On Linux, install zlib, liblzma, and zstd development packages (and wxWidgets only for the optional GUI), then run from the repository root in a fresh build directory:
 
 ```sh
 cmake -S . -B build-omm -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-omm --parallel
 ctest --test-dir build-omm --output-on-failure
 ```
+
+On Windows, use the pinned vcpkg manifest and static triplet to obtain matching development libraries without relying on the legacy MinGW DLL/import-library directories:
+
+```powershell
+cmake -S . -B build-omm -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
+cmake --build build-omm --config Debug --parallel
+ctest --test-dir build-omm -C Debug --output-on-failure
+```
+
+The GitHub Actions workflow applies the same manifest with `x64-linux` and `x64-windows-static`. Its configuration and results must be observed in Actions before recording CI or Windows verification.
 
 If only zstd is unavailable:
 

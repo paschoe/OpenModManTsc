@@ -17,13 +17,23 @@
 
 CMake, CTest, wxWidgets, and compression development headers are not installed in the agent sandbox. Do not run `cmake`, `ctest`, or `wx-config` there and do not claim those checks passed. Direct `g++` fixture tests are allowed when their actual output is observed. The sandbox injects an older `libstdc++` through `LD_LIBRARY_PATH`; run directly built test binaries with `env -u LD_LIBRARY_PATH <binary>` and investigate any remaining failure before changing code.
 
-Give the user these commands to run from the repository root on the host. Install the zlib, liblzma, and zstd development packages first; their `OM_ENABLE_*` options default to ON. Use a fresh `build-omm-foundation` directory for the current hash/XML/collision slice so stale results cannot be mistaken for current verification:
+Give the user these commands to run from the repository root on the host. On Linux, install the zlib, liblzma, and zstd development packages first; their `OM_ENABLE_*` options default to ON. Use a fresh `build-omm-foundation` directory for the current hash/XML/collision slice so stale results cannot be mistaken for current verification:
 
 ```bash
 cmake -S . -B build-omm-foundation -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-omm-foundation --parallel
 ctest --test-dir build-omm-foundation --output-on-failure
 ```
+
+On Windows, use the pinned `vcpkg.json`/`vcpkg-configuration.json` manifest and `x64-windows-static` triplet rather than the legacy MinGW DLL/import-library directories:
+
+```powershell
+cmake -S . -B build-omm-foundation -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
+cmake --build build-omm-foundation --config Debug --parallel
+ctest --test-dir build-omm-foundation -C Debug --output-on-failure
+```
+
+GitHub Actions uses `lukka/run-vcpkg@v11` with baseline `42b4d1e6837c17c1208345c539dc3589fa184084` and the `x64-linux`/`x64-windows-static` triplets. Do not claim CI or Windows verification until the actual Actions output has been inspected.
 
 If only zstd is unavailable, offer the intentional reduced configuration `-DOM_ENABLE_ZSTD=OFF` in the same fresh directory. The current fixture test is `omm_port_tests`, with 10 groups. Direct Linux normal and ASan/UBSan builds passed 10/10 on 2026-12-27. The user subsequently reported a green host run; retain the exact command/output with any future verification claim rather than inferring coverage for later changes.
 

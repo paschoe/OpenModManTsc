@@ -6,13 +6,25 @@ The current increment establishes portable utility, XML, hashing, path-collision
 
 ## Build and test
 
-Install the zlib, liblzma, and zstd development packages first. Their CMake options default to ON; set `OM_ENABLE_ZLIB`, `OM_ENABLE_LZMA`, or `OM_ENABLE_ZSTD` to OFF only for an intentionally reduced archive build. Use a fresh build directory so stale results cannot be mistaken for current verification. Build directories matching `build*/` are ignored.
+The compression options default to ON; set `OM_ENABLE_ZLIB`, `OM_ENABLE_LZMA`, or `OM_ENABLE_ZSTD` to OFF only for an intentionally reduced archive build. Use a fresh build directory so stale results cannot be mistaken for current verification. Build directories matching `build*/` are ignored.
+
+On Linux, install the zlib, liblzma, and zstd development packages, then run:
 
 ```sh
 cmake -S . -B build-omm -DCMAKE_BUILD_TYPE=Debug
 cmake --build build-omm --parallel
 ctest --test-dir build-omm --output-on-failure
 ```
+
+On Windows, the repository's `vcpkg.json` and pinned `vcpkg-configuration.json` provide matching zlib, liblzma, and zstd packages. With vcpkg installed, configure using its toolchain and the `x64-windows-static` triplet so the tests do not depend on the legacy DLL directory:
+
+```powershell
+cmake -S . -B build-omm -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
+cmake --build build-omm --config Debug --parallel
+ctest --test-dir build-omm -C Debug --output-on-failure
+```
+
+GitHub Actions uses the same manifest on Linux (`x64-linux`) and Windows (`x64-windows-static`). CI results are not claimed here until observed in the Actions run.
 
 If only the zstd development package is missing, use an intentionally reduced build:
 
