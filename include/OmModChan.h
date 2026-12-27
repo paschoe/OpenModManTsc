@@ -1447,9 +1447,7 @@ class OmModChan : public OmModChanBase
     /// Return affiliated Mod Hub.
     ///
 #ifdef _WIN32
-    OmModHub* ModHub() const {
-      return static_cast<OmModHub*>(this->_Modhub);
-    }
+    OmModHub* ModHub() const;
 #else
     OmModHubBase* ModHub() const {
       return this->_Modhub;

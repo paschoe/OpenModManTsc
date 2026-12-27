@@ -131,6 +131,16 @@ OmModChan::OmModChan(OmModHubBase* ModHub) :
 #endif
 }
 
+#ifdef _WIN32
+///
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///
+OmModHub* OmModChan::ModHub() const
+{
+  return static_cast<OmModHub*>(this->_Modhub);
+}
+#endif
+
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
