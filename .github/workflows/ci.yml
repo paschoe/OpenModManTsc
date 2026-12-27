@@ -12,14 +12,16 @@ jobs:
         include:
           - os: ubuntu-latest
             triplet: x64-linux
+            executable: ./build/Release/omm_port_tests
           - os: windows-latest
             triplet: x64-windows-static
+            executable: ./build/Release/omm_port_tests.exe
     runs-on: ${{ matrix.os }}
     env:
       VCPKG_ROOT: ${{ github.workspace }}/vcpkg
       VCPKG_DEFAULT_TRIPLET: ${{ matrix.triplet }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Set up vcpkg
         uses: lukka/run-vcpkg@v11
         with:
@@ -29,5 +31,8 @@ jobs:
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET="$env:VCPKG_DEFAULT_TRIPLET"
       - name: Build
         run: cmake --build build --config Release --parallel 2
+      - name: Run fixture executable
+        shell: pwsh
+        run: ${{ matrix.executable }}
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
