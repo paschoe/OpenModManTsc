@@ -19,6 +19,7 @@
 
 #define WINVER          0x0601  //< _WIN32_WINNT_WIN7
 #define NTDDI_VERSION   0x06010000  //< NTDDI_WIN7
+#define NOMINMAX                  //< Prevent Windows macros from replacing std::min/std::max
 
 #include <windows.h>
 #include <commctrl.h>
@@ -31,7 +32,7 @@
 ///
 /// \return Result value.
 ///
-typedef DWORD _stdcall (*Om_threadProc)(void* ptr);
+typedef DWORD (WINAPI *Om_threadProc)(void* ptr);
 
 /// \brief Wait thread callback.
 ///
@@ -39,7 +40,7 @@ typedef DWORD _stdcall (*Om_threadProc)(void* ptr);
 ///
 /// \param[in]  ptr     : User data pointer
 ///
-typedef void _stdcall (*Om_waitCb)(void* ptr, unsigned char fired);
+typedef void (WINAPI *Om_waitCb)(void* ptr, unsigned char fired);
 
 /// \brief Create thread
 ///
