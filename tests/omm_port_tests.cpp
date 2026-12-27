@@ -670,16 +670,21 @@ void testPathCollisionDetection()
   expect(!Om_pathCollisionKey(&firstKey, invalid) && firstKey.empty(),
     "OMM path collision keys accepted invalid UTF-16 or retained stale output");
 
+  const OmWString collisionFirst = L"Assets/Route.bin";
+  const OmWString collisionSecond = L"assets/route.BIN";
+  OmPathCollision collision;
+  expect(Om_findPathCollision(&collision, collisionFirst, collisionSecond),
+    "OMM path collision validation missed case-variant paths");
+  expect(collision.first == collisionFirst && collision.second == collisionSecond,
+    "OMM path collision validation did not preserve both explicit original paths");
+
   TempDirectory temp;
-  const fs::path firstPath = temp.path("Route.bin");
-  const fs::path secondPath = temp.path("route.BIN");
+  const fs::path firstPath = temp.path("first.bin");
+  const fs::path secondPath = temp.path("second.bin");
   writeFile(firstPath, "first");
   writeFile(secondPath, "second");
-  OmPathCollision collision;
-  expect(Om_findPathCollision(&collision, widePath(firstPath), widePath(secondPath)),
-    "OMM path collision validation missed case-variant fixture paths");
-  expect(collision.first == widePath(firstPath) && collision.second == widePath(secondPath),
-    "OMM path collision validation did not preserve both explicit original paths");
+  expect(!Om_findPathCollision(&collision, widePath(firstPath), widePath(secondPath)),
+    "OMM path collision validation rejected distinct fixture paths");
   expect(readFile(firstPath) == "first" && readFile(secondPath) == "second",
     "OMM path collision validation modified fixture files");
   expect(!Om_findPathCollision(&collision, widePath(firstPath), widePath(firstPath)),
