@@ -30,6 +30,17 @@ typedef unsigned char boolean;
 #define TRUE	1
 #endif
 #define HAVE_BOOLEAN		/* prevent jmorecfg.h from redefining it */
+#else
+/* POSIX: use unsigned char boolean so C++ bool converts implicitly.
+   The enum fallback in jmorecfg.h rejects bool arguments in C++. */
+typedef unsigned char boolean;
+#ifndef FALSE
+#define FALSE	0
+#endif
+#ifndef TRUE
+#define TRUE	1
+#endif
+#define HAVE_BOOLEAN
 #endif
 
 #ifdef JPEG_INTERNALS

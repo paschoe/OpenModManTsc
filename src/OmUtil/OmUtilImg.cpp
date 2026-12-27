@@ -17,6 +17,7 @@
 #include "OmBase.h"           //< string, vector, Om_alloc, OM_MAX_PATH, etc.
 #include <algorithm>          //< std::sort
 #include <cmath>              //< modf, floor, etc.
+#include <cstdio>             //< fopen, fread, fwrite
 
 #ifdef DEBUG
 #include <ctime>
@@ -27,11 +28,33 @@
 #endif
 
 #include "OmUtilImg.h"        //< OM_IMAGE_TYPE_*
+#ifndef _WIN32
+#include "OmUtilStr.h"        //< Om_toUTF8
+#endif
 
 #include "jpeg/jpeglib.h"
 #include "png/png.h"
 #include "gif/gif_lib.h"
 //#include "3rdP/gif/quantize.c"
+
+/// \brief Portable wide-path file open
+///
+/// Opens a file from a wide-string path using the native API on each
+/// platform: _wfopen on Windows, fopen with UTF-8 conversion on POSIX.
+///
+static inline FILE* __img_fopen(const OmWString& path, const wchar_t* mode)
+{
+#ifdef _WIN32
+  return _wfopen(path.c_str(), mode);
+#else
+  char narrow_mode[8];
+  size_t i = 0;
+  for(; mode[i] && i < sizeof(narrow_mode) - 1; ++i)
+    narrow_mode[i] = static_cast<char>(mode[i]);
+  narrow_mode[i] = '\0';
+  return fopen(Om_toUTF8(path).c_str(), narrow_mode);
+#endif
+}
 
 /// \brief Swap bytes
 ///
@@ -122,7 +145,9 @@ inline static void __inplace_rgb_to_rgba(uint8_t* data, uint32_t n, uint8_t a)
   uint8_t* sp = data + ((n * 3) - 3);
 
   for(uint32_t i = n; --i; sp -= 3, dp -= 4) {
-    (*reinterpret_cast<uint32_t*>(dp)) = (*reinterpret_cast<uint32_t*>(sp));
+    dp[0] = sp[0];
+    dp[1] = sp[1];
+    dp[2] = sp[2];
     dp[3] = a;
   }
 }
@@ -956,8 +981,9 @@ static const unsigned char __sign_bmp[] = "BM";
 static const unsigned char __sign_jpg[] = {0xFF, 0xD8, 0xFF};
 /// PNG file specific signature / magic number
 static const unsigned char __sign_png[] = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
-/// GIF file specific signature / magic number
-static const unsigned char __sign_gif[] = "GIF89a";
+/// GIF file specific signature / magic number (GIF87a and GIF89a variants)
+static const unsigned char __sign_gif87[] = "GIF87a";
+static const unsigned char __sign_gif89[] = "GIF89a";
 
 /// \brief compare buffer to known images signatures
 ///
@@ -976,8 +1002,9 @@ inline static unsigned __image_sign_matches(const uint8_t* buff)
   if(0 == memcmp(buff, __sign_jpg, 3)) return OM_IMAGE_JPG;
   // Test PNG signature
   if(0 == memcmp(buff, __sign_png, 8)) return OM_IMAGE_PNG;
-  // Test GIF signature
-  if(0 == memcmp(buff, __sign_gif, 6)) return OM_IMAGE_GIF;
+  // Test GIF signatures (both 87a and 89a variants)
+  if(0 == memcmp(buff, __sign_gif87, 6)) return OM_IMAGE_GIF;
+  if(0 == memcmp(buff, __sign_gif89, 6)) return OM_IMAGE_GIF;
 
   return 0;
 }
@@ -1525,6 +1552,10 @@ static bool __gif_encode_common(GifFileType* gif, const uint8_t* in_rgb, unsigne
   gif->SBackGroundColor = 0;
   gif->SColorMap = GifMakeMapObject(256, reinterpret_cast<GifColorType*>(cmap)); //< global color table
 
+  // EGifPutScreenDesc (called by EGifSpew) nulls gif->SColorMap and makes its own copy.
+  // Save the original SColorMap pointer so we can free it after EGifSpew returns.
+  ColorMapObject* orig_scmap = gif->SColorMap;
+
   // set image parameters
   SavedImage image;
   image.ImageDesc.Left = 0;
@@ -1537,18 +1568,43 @@ static bool __gif_encode_common(GifFileType* gif, const uint8_t* in_rgb, unsigne
   image.ExtensionBlockCount = 0;
   image.ExtensionBlocks = nullptr;
 
-  // add image to gif encoder
+  // add image to gif encoder (GifMakeSavedImage copies RasterBits data)
   GifMakeSavedImage(gif, &image);
+
+  // EGifSpew internally calls EGifCloseFile on success, which frees GifFileType.
+  // Save SavedImages pointer so we can free it after EGifSpew returns.
+  SavedImage* saved_images = gif->SavedImages;
+  int image_count = gif->ImageCount;
 
   // encode GIF
   if(GIF_OK != EGifSpew(gif)) {
+    // EGifSpew failed before EGifCloseFile, so we must clean up manually
+    GifFreeSavedImages(gif);
+    EGifCloseFile(gif, &error);
+    if(orig_scmap)
+      GifFreeMapObject(orig_scmap);
     Om_free(imtx);
     Om_free(cmap);
-    EGifCloseFile(gif, &error);
     return false;
   }
 
-  // free allocated data
+  // EGifSpew already called EGifCloseFile which freed GifFileType, the SColorMap
+  // copy made by EGifPutScreenDesc, and Private.
+  // Free the original SColorMap that EGifPutScreenDesc orphaned.
+  if(orig_scmap)
+    GifFreeMapObject(orig_scmap);
+
+  // SavedImages were NOT freed by EGifCloseFile. Free them directly since gif is gone.
+  for(int i = 0; i < image_count; ++i) {
+    if(saved_images[i].ImageDesc.ColorMap)
+      GifFreeMapObject(saved_images[i].ImageDesc.ColorMap);
+    if(saved_images[i].RasterBits)
+      free(saved_images[i].RasterBits);
+    GifFreeExtensions(&saved_images[i].ExtensionBlockCount, &saved_images[i].ExtensionBlocks);
+  }
+  free(saved_images);
+
+  // free locally allocated buffers (gif made its own copies)
   Om_free(imtx);
   Om_free(cmap);
 
@@ -2915,7 +2971,7 @@ uint8_t* Om_imgLoadFile(unsigned* w, unsigned* h, const OmWString& path, bool fl
 
   // Open file for reading
   FILE* fp;
-  if((fp = _wfopen(path.c_str(), L"rb")) == nullptr)
+  if((fp = __img_fopen(path, L"rb")) == nullptr)
     return nullptr;
 
   // read first 8 bytes of the file
@@ -3083,7 +3139,7 @@ bool Om_imgSaveBmp(const OmWString& out_path, const uint8_t* in_rgb, unsigned in
   FILE* out_file;
 
   //if((fp = fopen(Om_toUTF8(out_path).c_str(), "rb")) == nullptr) {
-  if((out_file = _wfopen(out_path.c_str(), L"wb")) == nullptr)
+  if((out_file = __img_fopen(out_path, L"wb")) == nullptr)
     return false;
 
   bool result = __bmp_write(out_file, in_rgb, in_w, in_h, in_c);
@@ -3107,7 +3163,7 @@ bool Om_imgSaveJpg(const OmWString& out_path, const uint8_t* in_rgb, unsigned in
   FILE* out_file;
 
   //if((fp = fopen(Om_toUTF8(out_path).c_str(), "rb")) == nullptr) {
-  if((out_file = _wfopen(out_path.c_str(), L"wb")) == nullptr)
+  if((out_file = __img_fopen(out_path, L"wb")) == nullptr)
     return false;
 
   bool result = __jpg_write(out_file, in_rgb, in_w, in_h, in_c, level);
@@ -3131,7 +3187,7 @@ bool Om_imgSavePng(const OmWString& out_path, const uint8_t* in_rgb, unsigned in
   FILE* out_file;
 
   //if((fp = fopen(Om_toUTF8(out_path).c_str(), "rb")) == nullptr) {
-  if((out_file = _wfopen(out_path.c_str(), L"wb")) == nullptr)
+  if((out_file = __img_fopen(out_path, L"wb")) == nullptr)
     return false;
 
   bool result = __png_write(out_file, in_rgb, in_w, in_h, in_c, level);
@@ -3155,7 +3211,7 @@ bool Om_imgSaveGif(const OmWString& out_path, const uint8_t* in_rgb, unsigned in
   FILE* out_file;
 
   //if((fp = fopen(Om_toUTF8(out_path).c_str(), "rb")) == nullptr) {
-  if((out_file = _wfopen(out_path.c_str(), L"wb")) == nullptr)
+  if((out_file = __img_fopen(out_path, L"wb")) == nullptr)
     return false;
 
   bool result = __gif_write(out_file, in_rgb, in_w, in_h, in_c);

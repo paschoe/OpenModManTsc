@@ -1,5 +1,6 @@
 #include "OmBaseApp.h"
 #include "OmArchive.h"
+#include "OmImage.h"
 #include "OmModChan.h"
 #include "OmModChanBase.h"
 #include "OmModHub.h"
@@ -10,6 +11,7 @@
 #include "OmUtil/OmUtilErr.h"
 #include "OmUtil/OmUtilFs.h"
 #include "OmUtil/OmUtilHsh.h"
+#include "OmUtil/OmUtilImg.h"
 #include "OmUtil/OmUtilPkg.h"
 #include "OmUtil/OmUtilStr.h"
 #include "OmVersion.h"
@@ -1527,6 +1529,140 @@ void testConcreteModManRoundtrip()
   man.quit();
 }
 #endif // _WIN32
+
+#ifndef OM_IMAGE_STUB
+void testImageCodecRoundtrip()
+{
+  TempDirectory temp;
+
+  const unsigned W = 64;
+  const unsigned H = 48;
+  std::vector<uint8_t> src(W * H * 4);
+
+  // Generate a gradient test pattern
+  for(unsigned y = 0; y < H; ++y) {
+    for(unsigned x = 0; x < W; ++x) {
+      const size_t i = (y * W + x) * 4;
+      src[i + 0] = static_cast<uint8_t>(x * 255 / W);
+      src[i + 1] = static_cast<uint8_t>(y * 255 / H);
+      src[i + 2] = static_cast<uint8_t>((x + y) * 255 / (W + H));
+      src[i + 3] = 0xFF;
+    }
+  }
+
+  // --- BMP roundtrip ---
+  {
+    const OmWString path = Om_toUTF16(temp.path("test.bmp").string());
+    expect(Om_imgSaveBmp(path, src.data(), W, H, 4), "BMP save failed");
+
+    OmImage img;
+    expect(img.load(path), "BMP load via OmImage failed");
+    expect(img.valid(), "BMP image invalid after load");
+    expect(img.width() == W && img.height() == H, "BMP dimensions mismatch");
+
+    OmImage thumb;
+    expect(thumb.loadThumbnail(path, 32, OM_SIZE_FILL), "BMP thumbnail load failed");
+    expect(thumb.valid() && thumb.width() == 32 && thumb.height() == 32,
+      "BMP thumbnail dimensions mismatch");
+  }
+
+  // --- JPEG roundtrip ---
+  {
+    const OmWString path = Om_toUTF16(temp.path("test.jpg").string());
+    expect(Om_imgSaveJpg(path, src.data(), W, H, 4, 90), "JPEG save failed");
+
+    OmImage img;
+    expect(img.load(path), "JPEG load via OmImage failed");
+    expect(img.valid(), "JPEG image invalid after load");
+    expect(img.width() == W && img.height() == H, "JPEG dimensions mismatch");
+
+    // Load from memory buffer
+    std::ifstream file(temp.path("test.jpg"), std::ios::binary);
+    const size_t fsize = static_cast<size_t>(fs::file_size(temp.path("test.jpg")));
+    std::vector<uint8_t> fdata(fsize);
+    file.read(reinterpret_cast<char*>(fdata.data()), fsize);
+
+    OmImage mem_img;
+    expect(mem_img.load(fdata.data(), fsize), "JPEG load from memory failed");
+    expect(mem_img.valid() && mem_img.width() == W, "JPEG memory load dimensions mismatch");
+
+    OmImage thumb;
+    expect(thumb.loadThumbnail(fdata.data(), fsize, 32, OM_SIZE_FILL),
+      "JPEG thumbnail from memory failed");
+    expect(thumb.valid() && thumb.width() == 32, "JPEG thumbnail dimensions mismatch");
+  }
+
+  // --- PNG roundtrip (lossless) ---
+  {
+    const OmWString path = Om_toUTF16(temp.path("test.png").string());
+    expect(Om_imgSavePng(path, src.data(), W, H, 4, 6), "PNG save failed");
+
+    OmImage img;
+    expect(img.load(path), "PNG load via OmImage failed");
+    expect(img.valid(), "PNG image invalid after load");
+    expect(img.width() == W && img.height() == H, "PNG dimensions mismatch");
+    expect(img.data() && memcmp(img.data(), src.data(), W * H * 4) == 0,
+      "PNG lossless pixel roundtrip mismatch");
+  }
+
+  // --- GIF roundtrip ---
+  {
+    const OmWString path = Om_toUTF16(temp.path("test.gif").string());
+    expect(Om_imgSaveGif(path, src.data(), W, H, 4), "GIF save failed");
+
+    OmImage img;
+    expect(img.load(path), "GIF load via OmImage failed");
+    expect(img.valid(), "GIF image invalid after load");
+    expect(img.width() == W && img.height() == H, "GIF dimensions mismatch");
+  }
+
+  // --- Error paths ---
+  {
+    OmImage img;
+    expect(!img.load(Om_toUTF16(temp.path("nonexistent.png").string())),
+      "Load nonexistent file should fail");
+    expect(!img.valid(), "Image should be invalid after failed load");
+
+    uint8_t garbage[16] = {0xDE, 0xAD, 0xBE, 0xEF};
+    expect(!img.load(garbage, sizeof(garbage)), "Load garbage data should fail");
+  }
+
+  // --- Image type detection ---
+  {
+    uint8_t header[8];
+
+    std::ifstream png_file(temp.path("test.png"), std::ios::binary);
+    png_file.read(reinterpret_cast<char*>(header), 8);
+    expect(Om_imgGetType(header) == OM_IMAGE_PNG, "PNG type detection failed");
+
+    std::ifstream jpg_file(temp.path("test.jpg"), std::ios::binary);
+    jpg_file.read(reinterpret_cast<char*>(header), 8);
+    expect(Om_imgGetType(header) == OM_IMAGE_JPG, "JPEG type detection failed");
+
+    std::ifstream gif_file(temp.path("test.gif"), std::ios::binary);
+    gif_file.read(reinterpret_cast<char*>(header), 8);
+    expect(Om_imgGetType(header) == OM_IMAGE_GIF, "GIF type detection failed");
+
+    std::ifstream bmp_file(temp.path("test.bmp"), std::ios::binary);
+    bmp_file.read(reinterpret_cast<char*>(header), 8);
+    expect(Om_imgGetType(header) == OM_IMAGE_BMP, "BMP type detection failed");
+  }
+
+  // --- Copy semantics ---
+  {
+    OmImage img;
+    img.load(Om_toUTF16(temp.path("test.png").string()));
+
+    OmImage copy(img);
+    expect(copy.valid() && copy.width() == img.width(), "Image copy constructor failed");
+    expect(copy == img, "Image equality after copy failed");
+
+    OmImage assigned;
+    assigned = img;
+    expect(assigned.valid() && assigned == img, "Image assignment operator failed");
+  }
+}
+#endif // OM_IMAGE_STUB
 }
 
 int main()
@@ -1547,6 +1683,9 @@ int main()
     {"OMM preset setup lists", testPresetSetupLists},
     {"OMM preset repair drops ghost references", testPresetRepairDropsGhostReferences},
     {"OMM backup rejects malformed hash", testBackupRejectsMalformedHash},
+#ifndef OM_IMAGE_STUB
+    {"OMM image codec roundtrip", testImageCodecRoundtrip},
+#endif
 #ifndef _WIN32
     {"OMM concrete channel roundtrip", testConcreteChannelRoundtrip},
     {"OMM concrete channel unsupported ops", testConcreteChannelUnsupportedOps},

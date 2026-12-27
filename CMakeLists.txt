@@ -6,7 +6,7 @@ option(OM_BUILD_WXGUI "Build the initial wxWidgets GUI porting target" OFF)
 option(OM_ENABLE_ZLIB "Enable deflate archives through zlib" ON)
 option(OM_ENABLE_LZMA "Enable LZMA/XZ archives through liblzma" ON)
 option(OM_ENABLE_ZSTD "Enable Zstandard archives through libzstd" ON)
-option(OM_ENABLE_IMAGE "Enable image/thumbnail support (jpeg, png, gif codecs)" OFF)
+option(OM_ENABLE_IMAGE "Enable image/thumbnail support (jpeg, png, gif codecs)" ON)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -133,6 +133,9 @@ if(OM_ENABLE_IMAGE)
         3rdparty/jpeg/jcdctmgr.c
         3rdparty/jpeg/jchuff.c
         3rdparty/jpeg/jcinit.c
+        3rdparty/jpeg/jcmainct.c
+        3rdparty/jpeg/jcmarker.c
+        3rdparty/jpeg/jcmaster.c
         3rdparty/jpeg/jcomapi.c
         3rdparty/jpeg/jcparam.c
         3rdparty/jpeg/jcprepct.c
@@ -148,6 +151,7 @@ if(OM_ENABLE_IMAGE)
         3rdparty/jpeg/jddctmgr.c
         3rdparty/jpeg/jdhuff.c
         3rdparty/jpeg/jdinput.c
+        3rdparty/jpeg/jdmainct.c
         3rdparty/jpeg/jdmarker.c
         3rdparty/jpeg/jdmaster.c
         3rdparty/jpeg/jdmerge.c

@@ -15,11 +15,13 @@
   along with Open Mod Manager. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "OmUtilImg.h"
+#include "OmUtilStr.h"        //< Om_toUTF8
 #ifdef _WIN32
 #include "OmBaseWin.h"        //< DeleteObject
 #endif
 #include <ctime>
 #include <iostream>
+#include <fstream>
 
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmImage.h"
@@ -144,6 +146,11 @@ bool OmImage::load(const OmWString& path)
   // clear all previous data
   this->clear();
 
+  // read whole file into memory
+  uint8_t* data = nullptr;
+  uint64_t size = 0;
+
+#ifdef _WIN32
   // open file for reading
   HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -155,11 +162,11 @@ bool OmImage::load(const OmWString& path)
 
   LARGE_INTEGER large_int;
   GetFileSizeEx(hFile, &large_int);
-  uint64_t size = large_int.QuadPart;
+  size = large_int.QuadPart;
 
   // allocate buffer and read
-  uint8_t* data = new(std::nothrow) uint8_t[size];
-  if(!data) return false;
+  data = new(std::nothrow) uint8_t[size];
+  if(!data) { CloseHandle(hFile); return false; }
 
   // read full data at once
   DWORD rb;
@@ -173,11 +180,30 @@ bool OmImage::load(const OmWString& path)
     delete [] data;
     return false;
   }
+#else
+  std::ifstream file(Om_toUTF8(path), std::ios::binary | std::ios::ate);
+  if(!file) {
+    this->_ercode = OM_IMAGE_ERR_OPEN;
+    return false;
+  }
+
+  size = file.tellg();
+  data = new(std::nothrow) uint8_t[size];
+  if(!data) return false;
+
+  file.seekg(0, std::ios::beg);
+  if(!file.read(reinterpret_cast<char*>(data), size)) {
+    this->_ercode = OM_IMAGE_ERR_READ;
+    delete [] data;
+    return false;
+  }
+#endif
 
   // check for image type
   int type = Om_imgGetType(data);
   if(type == 0) { //< unknown image format
     this->_ercode = OM_IMAGE_ERR_TYPE;
+    delete [] data;
     return false;
   }
 
@@ -185,6 +211,8 @@ bool OmImage::load(const OmWString& path)
 
   // decode image data
   this->_data = Om_imgLoadData(&w, &h, data, size, false);
+
+  delete [] data;
 
   if(!this->_data) {
     this->_ercode = OM_IMAGE_ERR_LOAD;
@@ -255,6 +283,11 @@ bool OmImage::loadThumbnail(const OmWString& path, unsigned span, OmSizeMode mod
   // clear all previous data
   this->clear();
 
+  // read whole file into memory
+  uint8_t* data = nullptr;
+  size_t size = 0;
+
+#ifdef _WIN32
   // open file for reading
   HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -264,11 +297,11 @@ bool OmImage::loadThumbnail(const OmWString& path, unsigned span, OmSizeMode mod
     return false;
   }
 
-  size_t size = GetFileSize(hFile, nullptr);
+  size = GetFileSize(hFile, nullptr);
 
   // allocate buffer and read
-  uint8_t* data = new(std::nothrow) uint8_t[size];
-  if(!data) return false;
+  data = new(std::nothrow) uint8_t[size];
+  if(!data) { CloseHandle(hFile); return false; }
 
   // read full data at once
   DWORD rb;
@@ -282,16 +315,37 @@ bool OmImage::loadThumbnail(const OmWString& path, unsigned span, OmSizeMode mod
     delete [] data;
     return false;
   }
+#else
+  std::ifstream file(Om_toUTF8(path), std::ios::binary | std::ios::ate);
+  if(!file) {
+    this->_ercode = OM_IMAGE_ERR_OPEN;
+    return false;
+  }
+
+  size = file.tellg();
+  data = new(std::nothrow) uint8_t[size];
+  if(!data) return false;
+
+  file.seekg(0, std::ios::beg);
+  if(!file.read(reinterpret_cast<char*>(data), size)) {
+    this->_ercode = OM_IMAGE_ERR_READ;
+    delete [] data;
+    return false;
+  }
+#endif
 
   // check for image type
   int type = Om_imgGetType(data);
   if(type == 0) { //< unknown image format
     this->_ercode = OM_IMAGE_ERR_TYPE;
+    delete [] data;
     return false;
   }
 
   unsigned w, h;
   uint8_t* rgb = Om_imgLoadData(&w, &h, data, size, false);
+
+  delete [] data;
 
   if(!rgb) {
     this->_ercode = OM_IMAGE_ERR_LOAD;
