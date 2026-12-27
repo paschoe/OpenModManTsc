@@ -18,9 +18,60 @@
 #define OMIMAGE_H
 
 #include "OmBase.h"
+#ifdef _WIN32
 #include "OmBaseWin.h"
+#endif
 
 #include "OmUtilImg.h"
+
+#ifdef OM_IMAGE_STUB
+
+/// \brief Image file interface (stub).
+///
+/// Stub implementation used when image support is disabled
+/// (OM_ENABLE_IMAGE=OFF). All loading operations fail gracefully and
+/// the instance never becomes valid, so thumbnail code paths safely
+/// no-op throughout the domain layer.
+///
+class OmImage
+{
+  public:
+
+    OmImage() {}
+    OmImage(const OmImage&) {}
+    ~OmImage() {}
+
+    const OmImage& operator=(const OmImage&) { return *this; }
+
+    bool load(const OmWString&) { return false; }
+    bool load(uint8_t*, size_t) { return false; }
+
+    bool loadThumbnail(const OmWString&, unsigned, OmSizeMode) { return false; }
+    bool loadThumbnail(uint8_t*, size_t, unsigned, OmSizeMode) { return false; }
+    bool loadThumbnail(const OmImage&, unsigned, OmSizeMode) { return false; }
+
+    bool operator==(const OmImage& other) const { return this == &other; }
+    bool operator!=(const OmImage& other) const { return this != &other; }
+
+    bool valid() const { return false; }
+
+    const OmWString& path() const { return _path; }
+
+    const uint8_t* data() const { return nullptr; }
+
+    unsigned width() const { return 0; }
+    unsigned height() const { return 0; }
+    unsigned bpp() const { return 4; }
+
+    void clear() {}
+
+    OmWString lastErrorStr() const { return L"image support is disabled"; }
+
+  private:
+    OmWString _path;
+};
+
+#else // OM_IMAGE_STUB
 
 /// \brief Image file interface.
 ///
@@ -209,9 +260,11 @@ class OmImage
     ///
     /// \return Last generated thumbnail bitmap or null if none was generated.
     ///
+#ifdef _WIN32
     HBITMAP hbmp() const {
       return _hbmp;
     }
+#endif
 
     /// \brief Clear instance.
     ///
@@ -237,11 +290,15 @@ class OmImage
 
     unsigned            _height;      //< Image height
 
+#ifdef _WIN32
     HBITMAP             _hbmp;        //< Corresponding HBITMAP
+#endif
 
     bool                _valid;       //< Valid image
 
     int                 _ercode;      //< Error code
 };
+
+#endif // OM_IMAGE_STUB
 
 #endif // OMIMAGE_H

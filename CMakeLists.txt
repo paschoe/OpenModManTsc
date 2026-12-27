@@ -6,6 +6,7 @@ option(OM_BUILD_WXGUI "Build the initial wxWidgets GUI porting target" OFF)
 option(OM_ENABLE_ZLIB "Enable deflate archives through zlib" ON)
 option(OM_ENABLE_LZMA "Enable LZMA/XZ archives through liblzma" ON)
 option(OM_ENABLE_ZSTD "Enable Zstandard archives through libzstd" ON)
+option(OM_ENABLE_IMAGE "Enable image/thumbnail support (jpeg, png, gif codecs)" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -82,14 +83,91 @@ add_library(omm_core STATIC
     src/OmVersion.cpp
     src/OmXmlConf.cpp
     src/OmArchive.cpp
+    src/OmModPack.cpp
+    src/OmModPset.cpp
     src/OmUtil/OmUtilErr.cpp
     src/OmUtil/OmUtilHsh.cpp
     src/OmUtil/OmUtilPkg.cpp
     src/OmUtil/OmUtilPort.cpp
     src/OmUtil/OmUtilUnicode.cpp
+    src/OmUtil/OmUtilB64.cpp
 )
 target_include_directories(omm_core PUBLIC ${OM_INCLUDE_DIRS})
 target_link_libraries(omm_core PUBLIC omm_thirdparty omm_minizip)
+
+if(OM_ENABLE_IMAGE)
+    target_sources(omm_core PRIVATE
+        src/OmImage.cpp
+        src/OmUtil/OmUtilImg.cpp
+        3rdparty/png/png.c
+        3rdparty/png/pngerror.c
+        3rdparty/png/pngget.c
+        3rdparty/png/pngmem.c
+        3rdparty/png/pngpread.c
+        3rdparty/png/pngread.c
+        3rdparty/png/pngrio.c
+        3rdparty/png/pngrtran.c
+        3rdparty/png/pngrutil.c
+        3rdparty/png/pngset.c
+        3rdparty/png/pngtrans.c
+        3rdparty/png/pngwio.c
+        3rdparty/png/pngwrite.c
+        3rdparty/png/pngwtran.c
+        3rdparty/png/pngwutil.c
+        3rdparty/gif/dgif_lib.c
+        3rdparty/gif/egif_lib.c
+        3rdparty/gif/gif_err.c
+        3rdparty/gif/gif_font.c
+        3rdparty/gif/gif_hash.c
+        3rdparty/gif/gifalloc.c
+        3rdparty/gif/openbsd-reallocarray.c
+        3rdparty/jpeg/jaricom.c
+        3rdparty/jpeg/jcapimin.c
+        3rdparty/jpeg/jcapistd.c
+        3rdparty/jpeg/jcarith.c
+        3rdparty/jpeg/jccoefct.c
+        3rdparty/jpeg/jccolor.c
+        3rdparty/jpeg/jcdctmgr.c
+        3rdparty/jpeg/jchuff.c
+        3rdparty/jpeg/jcinit.c
+        3rdparty/jpeg/jcomapi.c
+        3rdparty/jpeg/jcparam.c
+        3rdparty/jpeg/jcprepct.c
+        3rdparty/jpeg/jcsample.c
+        3rdparty/jpeg/jctrans.c
+        3rdparty/jpeg/jdapimin.c
+        3rdparty/jpeg/jdapistd.c
+        3rdparty/jpeg/jdarith.c
+        3rdparty/jpeg/jdatadst.c
+        3rdparty/jpeg/jdatasrc.c
+        3rdparty/jpeg/jdcoefct.c
+        3rdparty/jpeg/jdcolor.c
+        3rdparty/jpeg/jddctmgr.c
+        3rdparty/jpeg/jdhuff.c
+        3rdparty/jpeg/jdinput.c
+        3rdparty/jpeg/jdmarker.c
+        3rdparty/jpeg/jdmaster.c
+        3rdparty/jpeg/jdmerge.c
+        3rdparty/jpeg/jdpostct.c
+        3rdparty/jpeg/jdsample.c
+        3rdparty/jpeg/jdtrans.c
+        3rdparty/jpeg/jerror.c
+        3rdparty/jpeg/jfdctflt.c
+        3rdparty/jpeg/jfdctfst.c
+        3rdparty/jpeg/jfdctint.c
+        3rdparty/jpeg/jidctflt.c
+        3rdparty/jpeg/jidctfst.c
+        3rdparty/jpeg/jidctint.c
+        3rdparty/jpeg/jmemmgr.c
+        3rdparty/jpeg/jmemnobs.c
+        3rdparty/jpeg/jquant1.c
+        3rdparty/jpeg/jquant2.c
+        3rdparty/jpeg/jutils.c
+        3rdparty/jpeg/transupp.c
+    )
+else()
+    target_compile_definitions(omm_core PUBLIC OM_IMAGE_STUB)
+endif()
 
 if(WIN32)
     target_sources(omm_core PRIVATE

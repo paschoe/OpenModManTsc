@@ -25,6 +25,7 @@
 
 class OmModMan;
 #include "OmModChan.h"
+#include "OmModHubBase.h"
 #include "OmModPset.h"
 #include "OmDirNotify.h"
 
@@ -32,7 +33,7 @@ class OmModMan;
 ///
 /// The Mod Hub object describe a global environment for package management.
 ///
-class OmModHub
+class OmModHub : public OmModHubBase
 {
   public:
 

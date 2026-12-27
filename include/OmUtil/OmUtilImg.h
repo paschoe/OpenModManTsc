@@ -18,7 +18,9 @@
 #define OMUTILIMG_H
 
 #include "OmBase.h"
+#ifdef _WIN32
 #include "OmBaseWin.h"
+#endif
 
 enum OmImgType : unsigned {
   OM_IMAGE_BMP = 1,
@@ -111,7 +113,9 @@ uint8_t* Om_imgLoadData(unsigned* out_w, unsigned* out_h, const uint8_t* in_data
 ///
 /// \return Pointer to RGBA image data or nullptr if failed.
 ///
+#ifdef _WIN32
 uint8_t* Om_imgLoadHBmp(unsigned* dst_w, unsigned* dst_h, HBITMAP in_hbmp);
+#endif
 
 /// \brief Save image as BMP.
 ///
@@ -243,7 +247,9 @@ uint8_t* Om_imgEncodeGif(uint64_t* out_size, const uint8_t* in_rgb, unsigned in_
 ///
 /// \return New HBITMAP or null if error.
 ///
+#ifdef _WIN32
 HBITMAP Om_imgEncodeHbmp(const uint8_t* src_pix, unsigned src_w, unsigned src_h, unsigned src_c);
+#endif
 
 /// \brief Copy and resample.
 ///

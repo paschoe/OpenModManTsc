@@ -21,6 +21,9 @@
 #include "OmBase.h"
 #include "OmXmlConf.h"
 
+#include "OmModChanBase.h"
+#include "OmModHubBase.h"
+
 class OmModHub;
 class OmModChan;
 class OmModPack;
@@ -45,7 +48,7 @@ class OmModPset
     ///
     /// \param[in]  pModHub  : Related Mod Hub for the Batch.
     ///
-    OmModPset(OmModHub* pModHub);
+    OmModPset(OmModHubBase* pModHub);
 
     /// \brief Destructor.
     ///
@@ -177,7 +180,7 @@ class OmModPset
     ///
     /// \return True if operation succeed, false if reference not found.
     ///
-    bool discardSetup(const OmModChan* ModChan) {
+    bool discardSetup(const OmModChanBase* ModChan) {
       return this->discardSetup(ModChan->uuid());
     }
 
@@ -189,7 +192,7 @@ class OmModPset
     /// \param[in]  ModChan : Pointer to Mod Channel object.
     /// \param[in]  ModPack : Pointer to Package object to reference.
     ///
-    void addSetupEntry(const OmModChan* ModChan, const OmModPack* ModPack);
+    void addSetupEntry(const OmModChanBase* ModChan, const OmModPack* ModPack);
 
     /// \brief Remove package from install list.
     ///
@@ -201,7 +204,7 @@ class OmModPset
     ///
     /// \return true if reference was removed, false otherwise
     ///
-    bool deleteSetupEntry(const OmModChan* ModChan, const OmWString& iden);
+    bool deleteSetupEntry(const OmModChanBase* ModChan, const OmWString& iden);
 
     /// \brief Replace package entry of install list.
     ///
@@ -213,7 +216,7 @@ class OmModPset
     ///
     /// \return true if reference was removed, false otherwise
     ///
-    bool replaceSetupEntry(const OmModChan* ModChan, const OmWString& iden, const OmModPack* ModPack);
+    bool replaceSetupEntry(const OmModChanBase* ModChan, const OmWString& iden, const OmModPack* ModPack);
 
     /// \brief Get install list size.
     ///
@@ -223,7 +226,7 @@ class OmModPset
     ///
     /// \return Size of install list or 0 if Mod Channel not found.
     ///
-    size_t setupEntryCount(const OmModChan* ModChan);
+    size_t setupEntryCount(const OmModChanBase* ModChan);
 
     /// \brief Get install list Mod Pack
     ///
@@ -235,7 +238,7 @@ class OmModPset
     ///
     /// \return Pointer to Package object or nullptr if not found.
     ///
-    OmModPack* getSetupEntry(const OmModChan* ModChan, size_t index);
+    OmModPack* getSetupEntry(const OmModChanBase* ModChan, size_t index);
 
     /// \brief Install list has Mod
     ///
@@ -247,7 +250,7 @@ class OmModPset
     ///
     /// \return True if Mod Mod Pack was found, false otherwise
     ///
-    bool setupHasEntry(const OmModChan* ModChan, OmModPack* ModPack);
+    bool setupHasEntry(const OmModChanBase* ModChan, OmModPack* ModPack);
 
     /// \brief Get install list
     ///
@@ -259,7 +262,7 @@ class OmModPset
     ///
     /// \return Count of found item.
     ///
-    size_t getSetupEntryList(const OmModChan* ModChan, OmPModPackArray* mod_ls);
+    size_t getSetupEntryList(const OmModChanBase* ModChan, OmPModPackArray* mod_ls);
 
     /// \brief Repair config.
     ///
@@ -302,9 +305,13 @@ class OmModPset
     ///
     /// \return Pointer to Preset related Mod Hub.
     ///
-    OmModHub* ModHub() const {
+#ifdef _WIN32
+    OmModHub* ModHub() const;
+#else
+    OmModHubBase* ModHub() const {
       return _ModHub;
     }
+#endif
 
     /// \brief Get last error string.
     ///
@@ -319,7 +326,7 @@ class OmModPset
   private: ///          - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
     // linking
-    OmModHub*           _ModHub;
+    OmModHubBase*           _ModHub;
 
     // XML definition
     OmXmlConf           _xml;

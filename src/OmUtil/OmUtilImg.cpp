@@ -22,7 +22,9 @@
 #include <ctime>
 #endif // DEBUG
 
+#ifdef _WIN32
 #include "OmBaseWin.h"        //< WinAPI
+#endif
 
 #include "OmUtilImg.h"        //< OM_IMAGE_TYPE_*
 
@@ -3003,6 +3005,7 @@ uint8_t* Om_imgLoadData(unsigned* w, unsigned* h, const uint8_t* data, uint64_t 
 }
 
 
+#ifdef _WIN32
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
@@ -3064,6 +3067,7 @@ uint8_t* Om_imgLoadHBmp(unsigned *w, unsigned *h, HBITMAP hBmp)
 
   return pixels;
 }
+#endif // _WIN32
 
 
 ///
@@ -3215,6 +3219,7 @@ uint8_t* Om_imgEncodeGif(uint64_t* out_size, const uint8_t* in_rgb, unsigned in_
 }
 
 
+#ifdef _WIN32
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
@@ -3261,6 +3266,7 @@ HBITMAP Om_imgEncodeHbmp(const uint8_t* src_pix, unsigned src_w, unsigned src_h,
 
   return hBmp;
 }
+#endif // _WIN32
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -

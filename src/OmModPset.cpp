@@ -19,15 +19,15 @@
 #include "OmBaseApp.h"
 
 #include "OmUtilFs.h"
-#include "OmUtilWin.h"
 #include "OmUtilHsh.h"
 #include "OmUtilErr.h"
 #include "OmUtilStr.h"
 
-#include "OmModMan.h"
-#include "OmModHub.h"
-#include "OmModChan.h"
 #include "OmModPack.h"
+
+#ifdef _WIN32
+#include "OmModHub.h"
+#endif
 
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmModPset.h"
@@ -49,7 +49,7 @@ OmModPset::OmModPset() :
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-OmModPset::OmModPset(OmModHub* ModHub) :
+OmModPset::OmModPset(OmModHubBase* ModHub) :
   _ModHub(ModHub),
   _locked(false),
   _index(0),
@@ -66,6 +66,17 @@ OmModPset::~OmModPset()
 {
 
 }
+
+#ifdef _WIN32
+///
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///
+OmModHub* OmModPset::ModHub() const
+{
+  // On Windows the linked hub is always a concrete OmModHub.
+  return static_cast<OmModHub*>(this->_ModHub);
+}
+#endif
 
 
 ///
@@ -205,7 +216,7 @@ bool OmModPset::discardSetup(const OmWString& uuid)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-void OmModPset::addSetupEntry(const OmModChan* ModChan, const OmModPack* ModPack)
+void OmModPset::addSetupEntry(const OmModChanBase* ModChan, const OmModPack* ModPack)
 {
   if(this->_locked || !this->_xml.valid())
     return;
@@ -233,7 +244,7 @@ void OmModPset::addSetupEntry(const OmModChan* ModChan, const OmModPack* ModPack
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-bool OmModPset::deleteSetupEntry(const OmModChan* ModChan, const OmWString& iden)
+bool OmModPset::deleteSetupEntry(const OmModChanBase* ModChan, const OmWString& iden)
 {
   if(this->_locked || !this->_xml.valid())
     return false;
@@ -262,7 +273,7 @@ bool OmModPset::deleteSetupEntry(const OmModChan* ModChan, const OmWString& iden
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-bool OmModPset::replaceSetupEntry(const OmModChan* ModChan, const OmWString& iden, const OmModPack* ModPack)
+bool OmModPset::replaceSetupEntry(const OmModChanBase* ModChan, const OmWString& iden, const OmModPack* ModPack)
 {
   if(this->_locked || !this->_xml.valid())
     return false;
@@ -296,7 +307,7 @@ bool OmModPset::replaceSetupEntry(const OmModChan* ModChan, const OmWString& ide
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-size_t OmModPset::setupEntryCount(const OmModChan* ModChan)
+size_t OmModPset::setupEntryCount(const OmModChanBase* ModChan)
 {
   if(this->_xml.valid()) {
 
@@ -315,7 +326,7 @@ size_t OmModPset::setupEntryCount(const OmModChan* ModChan)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-OmModPack* OmModPset::getSetupEntry(const OmModChan* ModChan, size_t i)
+OmModPack* OmModPset::getSetupEntry(const OmModChanBase* ModChan, size_t i)
 {
   if(this->_xml.valid()) {
 
@@ -327,10 +338,12 @@ OmModPack* OmModPset::getSetupEntry(const OmModChan* ModChan, size_t i)
 
       OmXmlNode xml_install = xml_setup.child(L"install", i);
       OmModPack* ModPack;
+      uint64_t hash_value = 0;
 
-      // first try and rely on package hash value
-      if(xml_install.hasAttr(L"hash")) {
-        if((ModPack = ModChan->findModpack(xml_install.attrAsUint64(L"hash"))))
+      // first try and rely on package hash value (decimal uint64, ADR 0004).
+      // A malformed hash does not match; fall back to identity.
+      if(xml_install.attrAsUint64Checked(L"hash", &hash_value)) {
+        if((ModPack = ModChan->findModpack(hash_value)))
           return ModPack;
       }
 
@@ -349,7 +362,7 @@ OmModPack* OmModPset::getSetupEntry(const OmModChan* ModChan, size_t i)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-bool OmModPset::setupHasEntry(const OmModChan* ModChan, OmModPack* ModPack)
+bool OmModPset::setupHasEntry(const OmModChanBase* ModChan, OmModPack* ModPack)
 {
   if(this->_xml.valid()) {
 
@@ -363,8 +376,9 @@ bool OmModPset::setupHasEntry(const OmModChan* ModChan, OmModPack* ModPack)
       xml_setup.children(xml_install, L"install");
 
       for(size_t i = 0; i < xml_install.size(); ++i) {
-        if(xml_install[i].hasAttr(L"hash")) {
-          if(xml_install[i].attrAsUint64(L"hash") == ModPack->hash())
+        uint64_t hash_value = 0;
+        if(xml_install[i].attrAsUint64Checked(L"hash", &hash_value)) {
+          if(hash_value == ModPack->hash())
             return true;
         }
         if(xml_install[i].hasAttr(L"ident")) {
@@ -382,7 +396,7 @@ bool OmModPset::setupHasEntry(const OmModChan* ModChan, OmModPack* ModPack)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-size_t OmModPset::getSetupEntryList(const OmModChan* ModChan, OmPModPackArray* mod_ls)
+size_t OmModPset::getSetupEntryList(const OmModChanBase* ModChan, OmPModPackArray* mod_ls)
 {
   if(this->_xml.valid()) {
 
@@ -398,10 +412,11 @@ size_t OmModPset::getSetupEntryList(const OmModChan* ModChan, OmPModPackArray* m
       for(size_t i = 0; i < xml_install.size(); ++i) {
 
         OmModPack* ModPack;
+        uint64_t hash_value = 0;
 
-        // first try and rely on package hash value
-        if(xml_install[i].hasAttr(L"hash")) {
-          if((ModPack = ModChan->findModpack(xml_install[i].attrAsUint64(L"hash")))) {
+        // first try and rely on package hash value (decimal uint64, ADR 0004)
+        if(xml_install[i].attrAsUint64Checked(L"hash", &hash_value)) {
+          if((ModPack = ModChan->findModpack(hash_value))) {
             mod_ls->push_back(ModPack); continue;
           }
         }
@@ -470,7 +485,7 @@ bool OmModPset::repair()
   for(size_t i = 0; i < xml_setup.size(); ++i) {
 
     // get Mod Channel
-    OmModChan* ModChan = this->_ModHub->findChannel(xml_setup[i].attrAsString(L"uuid"));
+    OmModChanBase* ModChan = this->_ModHub->findChannel(xml_setup[i].attrAsString(L"uuid"));
 
     // get install list for this setup
     xml_install.clear();
@@ -483,12 +498,13 @@ bool OmModPset::repair()
     for(size_t j = 0; j < xml_install.size(); ++j) {
 
       OmModPack* ModPack = nullptr;
+      uint64_t hash_value = 0;
 
-      if(xml_install[j].hasAttr(L"hash")) {
+      // Hash attribute must parse cleanly as decimal uint64 (ADR 0004).
+      // A malformed hash is treated as a broken reference and discarded.
+      if(xml_install[j].attrAsUint64Checked(L"hash", &hash_value)) {
 
-        uint64_t hash = xml_install[j].attrAsUint64(L"hash");
-
-        if((ModPack = ModChan->findModpack(hash))) {
+        if((ModPack = ModChan->findModpack(hash_value))) {
 
             // add missing iden reference
             if(!xml_install[j].hasAttr(L"ident")) {

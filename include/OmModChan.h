@@ -25,6 +25,7 @@
 
 #include "OmXmlConf.h"
 #include "OmConnect.h"
+#include "OmModChanBase.h"
 #include "OmModPack.h"
 #include "OmNetPack.h"
 #include "OmNetRepo.h"
@@ -37,7 +38,7 @@ class OmModHub;
 /// destination, library and backup. The object provide interface to
 /// store, manage, install and uninstall packages.
 ///
-class OmModChan
+class OmModChan : public OmModChanBase
 {
   public:
 

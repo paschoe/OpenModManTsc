@@ -19,6 +19,7 @@
 
 #include "OmBase.h"
 
+#include "OmModChanBase.h"
 #include "OmImage.h"
 #include "OmVersion.h"
 
@@ -75,7 +76,7 @@ class OmModPack
     ///
     /// \param[in] ModChan  : Parent Mod Channel
     ///
-    OmModPack(OmModChan* ModChan);
+    OmModPack(OmModChanBase* ModChan);
 
     /// \brief Destructor.
     ///
@@ -713,9 +714,13 @@ class OmModPack
     ///
     /// \return Pointer to Mod Channel or nullptr
     ///
-    OmModChan* ModChan() const {
+#ifdef _WIN32
+    OmModChan* ModChan() const;
+#else
+    OmModChanBase* ModChan() const {
       return this->_ModChan;
     }
+#endif
 
     /// \brief Get last error string.
     ///
@@ -730,7 +735,7 @@ class OmModPack
   private:
 
     // linking
-    OmModChan*          _ModChan;
+    OmModChanBase*      _ModChan;
 
     // common properties
     OmWString           _iden;

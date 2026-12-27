@@ -15,6 +15,9 @@
   along with Open Mod Manager. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "OmUtilImg.h"
+#ifdef _WIN32
+#include "OmBaseWin.h"        //< DeleteObject
+#endif
 #include <ctime>
 #include <iostream>
 
@@ -35,7 +38,9 @@ OmImage::OmImage() :
   _data(nullptr),
   _width(0),
   _height(0),
+#ifdef _WIN32
   _hbmp(nullptr),
+#endif
   _valid(false),
   _ercode(0)
 {
@@ -62,8 +67,10 @@ OmImage::OmImage(const OmImage& other) :
     this->_data = static_cast<uint8_t*>(Om_alloc(data_size));
     Om_memcpy(this->_data, other._data, data_size);
 
+    #ifdef _WIN32
     // create HBITMAP from data
     this->_hbmp = Om_imgEncodeHbmp(this->_data, this->_width, this->_height, 4);
+    #endif
   }
 }
 
@@ -85,10 +92,12 @@ void OmImage::clear()
     this->_data = nullptr;
   }
 
+  #ifdef _WIN32
   if(this->_hbmp) {
     DeleteObject(this->_hbmp);
     this->_hbmp = nullptr;
   }
+  #endif
 
   this->_path.clear();
   this->_width = 0;
@@ -118,8 +127,10 @@ const OmImage& OmImage::operator=(const OmImage& other)
     this->_data = static_cast<uint8_t*>(Om_alloc(data_size));
     Om_memcpy(this->_data, other._data, data_size);
 
+    #ifdef _WIN32
     // create HBITMAP from data
     this->_hbmp = Om_imgEncodeHbmp(this->_data, this->_width, this->_height, 4);
+    #endif
   }
 
   return *this;
@@ -185,8 +196,10 @@ bool OmImage::load(const OmWString& path)
 
   this->_path = path;
 
+  #ifdef _WIN32
   // create HBITMAP from data
   this->_hbmp = Om_imgEncodeHbmp(this->_data, w, h, 4);
+  #endif
 
   // image is loaded and valid
   this->_valid = true;
@@ -222,8 +235,10 @@ bool OmImage::load(uint8_t* data, size_t size)
   this->_width = w;
   this->_height = h;
 
+  #ifdef _WIN32
   // create HBITMAP from data
   this->_hbmp = Om_imgEncodeHbmp(this->_data, w, h, 4);
+  #endif
 
   // image is loaded and valid
   this->_valid = true;
@@ -296,8 +311,10 @@ bool OmImage::loadThumbnail(const OmWString& path, unsigned span, OmSizeMode mod
 
   this->_path = path;
 
+  #ifdef _WIN32
   // create HBITMAP from data
   this->_hbmp = Om_imgEncodeHbmp(this->_data, span, span, 4);
+  #endif
 
   // image is loaded and valid
   this->_valid = true;
@@ -340,8 +357,10 @@ bool OmImage::loadThumbnail(uint8_t* data, size_t size, unsigned span, OmSizeMod
   this->_width = span;
   this->_height = span;
 
+  #ifdef _WIN32
   // create HBITMAP from data
   this->_hbmp = Om_imgEncodeHbmp(this->_data, span, span, 4);
+  #endif
 
   // image is loaded and valid
   this->_valid = true;
@@ -372,8 +391,10 @@ bool OmImage::loadThumbnail(const OmImage& image, unsigned span, OmSizeMode mode
   this->_width = span;
   this->_height = span;
 
+  #ifdef _WIN32
   // create HBITMAP from data
   this->_hbmp = Om_imgEncodeHbmp(this->_data, span, span, 4);
+  #endif
 
   // image is loaded and valid
   this->_valid = true;

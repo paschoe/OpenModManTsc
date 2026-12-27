@@ -1,5 +1,9 @@
 #include "OmBaseApp.h"
 #include "OmArchive.h"
+#include "OmModChanBase.h"
+#include "OmModHubBase.h"
+#include "OmModPack.h"
+#include "OmModPset.h"
 #include "OmUtil/OmUtilErr.h"
 #include "OmUtil/OmUtilFs.h"
 #include "OmUtil/OmUtilHsh.h"
@@ -716,6 +720,388 @@ void testLegacyXmlRoundtrip()
   OmXmlConf wrongRoot;
   expect(!wrongRoot.load(path, OM_XMAGIC_CHN), "OMM XML accepted the wrong root signature");
 }
+
+/// \brief Test Mod Channel fixture.
+///
+/// Minimal OmModChanBase implementation over temporary directories,
+/// providing the channel context that OmModPack and OmModPset consume.
+///
+class TestModChan : public OmModChanBase
+{
+public:
+  TestModChan(const OmWString& uuid, const OmWString& target, const OmWString& backup,
+    int compMethod = -1, int compLevel = 0)
+    : _uuid(uuid), _target(target), _backup(backup),
+      _compMethod(compMethod), _compLevel(compLevel)
+  {
+  }
+
+  const OmWString& uuid() const override { return _uuid; }
+  const OmWString& targetPath() const override { return _target; }
+  const OmWString& backupPath() const override { return _backup; }
+  int backupCompMethod() const override { return _compMethod; }
+  int backupCompLevel() const override { return _compLevel; }
+
+  size_t modpackCount() const override { return _packs.size(); }
+
+  OmModPack* getModpack(size_t index) const override
+  {
+    return (index < _packs.size()) ? _packs[index] : nullptr;
+  }
+
+  OmModPack* findModpack(uint64_t hash, bool nodir = false) const override
+  {
+    for(OmModPack* pack : _packs) {
+      if(pack->hash() == hash && (!nodir || !pack->sourceIsDir()))
+        return pack;
+    }
+    return nullptr;
+  }
+
+  OmModPack* findModpack(const OmWString& iden, bool nodir = false) const override
+  {
+    for(OmModPack* pack : _packs) {
+      if(pack->iden() == iden && (!nodir || !pack->sourceIsDir()))
+        return pack;
+    }
+    return nullptr;
+  }
+
+  void findOverlaps(const OmModPack* ModPack, OmUint64Array* overlaps) const override
+  {
+    overlaps->clear();
+    for(OmModPack* other : _packs) {
+      if(other != ModPack && other->hasBackup() && ModPack->canOverlap(other))
+        overlaps->push_back(other->hash());
+    }
+  }
+
+  bool backupEntryExists(const OmWString& path, int32_t attr) const override
+  {
+    for(OmModPack* pack : _packs) {
+      if(pack->hasBackup() && pack->backupHasEntry(path, attr))
+        return true;
+    }
+    return false;
+  }
+
+  bool isDependency(const OmModPack* ModPack, bool installed = false) const override
+  {
+    for(OmModPack* pack : _packs) {
+      if(pack == ModPack) continue;
+      if(installed && !pack->hasBackup()) continue;
+      if(pack->matchDepend(ModPack))
+        return true;
+    }
+    return false;
+  }
+
+  bool hasBrokenDepend(const OmModPack* ModPack) const override
+  {
+    for(size_t i = 0; i < ModPack->dependCount(); ++i) {
+      if(!findModpack(ModPack->getDependIden(i)))
+        return true;
+    }
+    return false;
+  }
+
+  void escalateLog(unsigned, const OmWString&, const OmWString&) const override {}
+
+  void addPack(OmModPack* pack) { _packs.push_back(pack); }
+
+private:
+  OmWString _uuid;
+  OmWString _target;
+  OmWString _backup;
+  int _compMethod;
+  int _compLevel;
+  std::vector<OmModPack*> _packs;
+};
+
+/// \brief Test Mod Hub fixture.
+class TestModHub : public OmModHubBase
+{
+public:
+  OmModChanBase* findChannel(const OmWString& uuid) const override
+  {
+    for(OmModChanBase* chan : _chans) {
+      if(chan->uuid() == uuid)
+        return chan;
+    }
+    return nullptr;
+  }
+
+  void escalateLog(unsigned, const OmWString&, const OmWString&) const override {}
+
+  void addChannel(OmModChanBase* chan) { _chans.push_back(chan); }
+
+private:
+  std::vector<OmModChanBase*> _chans;
+};
+
+void testPackageSourceParsing()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+
+  // Build a development (directory) mod package source
+  const fs::path srcDir = temp.path("Route_Pack v1.2");
+  fs::create_directories(srcDir / "Assets" / "Route");
+  writeFile(srcDir / "Assets" / "Route" / "route.bin", "route payload\n");
+  writeFile(srcDir / "Assets" / "Route" / "data.bin", "data payload\n");
+  // Description file lives beside the package directory, not inside it
+  writeFile(temp.path("Route_Pack v1.2.md"), "A test route pack.\n");
+
+  TestModChan chan(L"{test-channel-1}", Om_concatPaths(root, L"target"), Om_concatPaths(root, L"backup"));
+
+  OmModPack pack(&chan);
+  expect(pack.parseSource(widePath(srcDir)), "OMM package directory source parsing failed");
+  expect(pack.hasSource(), "OMM package has no source after parsing");
+  expect(pack.sourceIsDir(), "OMM package source was not detected as a directory");
+  expect(pack.iden() == L"Route_Pack v1.2", "OMM package identity changed");
+  expect(pack.core() == L"Route_Pack", "OMM package core name changed");
+  expect(pack.version() == OmVersion(L"1.2"), "OMM package version changed");
+  expect(pack.sourceEntryCount() == 4, "OMM package source entry count changed");
+  expect(pack.hash() == Om_getXXHash3(L"Route_Pack v1.2"), "OMM package hash changed");
+
+  // Description loaded from beside the directory
+  expect(pack.description().find(L"test route pack") != OmWString::npos,
+    "OMM package directory description was not loaded");
+
+  // Entries use relative paths
+  bool foundRoute = false;
+  for(size_t i = 0; i < pack.sourceEntryCount(); ++i) {
+    const OmModEntry_t& entry = pack.getSourceEntry(i);
+    if(entry.path.find(L"route.bin") != OmWString::npos && !OM_HAS_BIT(entry.attr, OM_MODENTRY_DIR))
+      foundRoute = true;
+  }
+  expect(foundRoute, "OMM package source entries missing the route.bin file");
+
+  // Parse a saved .ozp archive source
+  const OmWString ozpPath = Om_concatPaths(root, L"Route_Pack v1.2.ozp");
+  expect(pack.saveAs(ozpPath, OM_METHOD_STORE, OM_LEVEL_NONE) == OM_RESULT_OK,
+    "OMM package saveAs failed");
+
+  OmModPack pack2(&chan);
+  expect(pack2.parseSource(ozpPath), "OMM package archive source parsing failed");
+  expect(pack2.hasSource() && !pack2.sourceIsDir(), "OMM package archive source type changed");
+  expect(pack2.iden() == L"Route_Pack v1.2", "OMM package archive identity changed");
+  expect(pack2.sourceEntryCount() == pack.sourceEntryCount(),
+    "OMM package archive entry count differs from directory source");
+}
+
+void testPackageBackupRestoreRoundtrip()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+
+  // Target installation with a pre-existing file the mod will overwrite
+  const fs::path targetDir = temp.path("target");
+  fs::create_directories(targetDir / "Assets" / "Route");
+  writeFile(targetDir / "Assets" / "Route" / "route.bin", "ORIGINAL route content\n");
+  writeFile(targetDir / "Assets" / "original_only.bin", "original only\n");
+
+  // Mod package source: overwrites route.bin, adds new.bin
+  const fs::path srcDir = temp.path("Route_Pack v1.2");
+  fs::create_directories(srcDir / "Assets" / "Route");
+  writeFile(srcDir / "Assets" / "Route" / "route.bin", "MODDED route content\n");
+  writeFile(srcDir / "Assets" / "Route" / "new.bin", "brand new file\n");
+
+  const OmWString backupDir = Om_concatPaths(root, L"backup");
+  expect(Om_dirCreateRecursive(backupDir) == 0, "OMM test backup directory creation failed");
+
+  // Directory-mode backup (compMethod < 0)
+  {
+    TestModChan chan(L"{test-channel-1}", widePath(targetDir), backupDir, -1, 0);
+
+    OmModPack pack(&chan);
+    expect(pack.parseSource(widePath(srcDir)), "OMM roundtrip package source parsing failed");
+    chan.addPack(&pack);
+
+    // Backup: captures the original route.bin, marks new.bin as to-delete
+    expect(pack.makeBackup() == OM_RESULT_OK, "OMM package makeBackup failed");
+    expect(pack.hasBackup(), "OMM package has no backup after makeBackup");
+    expect(pack.backupEntryCount() > 0, "OMM package backup has no entries");
+
+    // Install: applySource overwrites route.bin, adds new.bin
+    expect(pack.applySource() == OM_RESULT_OK, "OMM package applySource failed");
+    expect(readFile(targetDir / "Assets" / "Route" / "route.bin") == "MODDED route content\n",
+      "OMM package applySource did not install the modded file");
+    expect(readFile(targetDir / "Assets" / "Route" / "new.bin") == "brand new file\n",
+      "OMM package applySource did not install the new file");
+
+    // Restore: returns target to its original state
+    expect(pack.restoreData() == OM_RESULT_OK, "OMM package restoreData failed");
+    expect(readFile(targetDir / "Assets" / "Route" / "route.bin") == "ORIGINAL route content\n",
+      "OMM package restoreData did not restore the original file");
+    expect(!fs::exists(targetDir / "Assets" / "Route" / "new.bin"),
+      "OMM package restoreData did not delete the added file");
+    expect(readFile(targetDir / "Assets" / "original_only.bin") == "original only\n",
+      "OMM package restoreData disturbed an unrelated file");
+    expect(!pack.hasBackup(), "OMM package retained backup after successful restore");
+  }
+
+  // Zip-mode backup (compMethod = STORE)
+  {
+    // reset target
+    writeFile(targetDir / "Assets" / "Route" / "route.bin", "ORIGINAL route content\n");
+    fs::remove(targetDir / "Assets" / "Route" / "new.bin");
+
+    TestModChan chan(L"{test-channel-1}", widePath(targetDir), backupDir, OM_METHOD_STORE, OM_LEVEL_NONE);
+
+    OmModPack pack(&chan);
+    expect(pack.parseSource(widePath(srcDir)), "OMM zip roundtrip package source parsing failed");
+    chan.addPack(&pack);
+
+    expect(pack.makeBackup() == OM_RESULT_OK, "OMM package zip makeBackup failed");
+    expect(pack.hasBackup() && !pack.backupIsDir(), "OMM package zip backup type changed");
+
+    expect(pack.applySource() == OM_RESULT_OK, "OMM package zip applySource failed");
+    expect(readFile(targetDir / "Assets" / "Route" / "route.bin") == "MODDED route content\n",
+      "OMM package zip applySource did not install the modded file");
+
+    expect(pack.restoreData() == OM_RESULT_OK, "OMM package zip restoreData failed");
+    expect(readFile(targetDir / "Assets" / "Route" / "route.bin") == "ORIGINAL route content\n",
+      "OMM package zip restoreData did not restore the original file");
+    expect(!fs::exists(targetDir / "Assets" / "Route" / "new.bin"),
+      "OMM package zip restoreData did not delete the added file");
+  }
+}
+
+void testPresetSetupLists()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+
+  TestModHub hub;
+  TestModChan chan(L"{test-channel-1}", Om_concatPaths(root, L"target"), Om_concatPaths(root, L"backup"));
+  hub.addChannel(&chan);
+
+  // Two packages in the channel library
+  const fs::path srcA = temp.path("Pack_A v1.0");
+  const fs::path srcB = temp.path("Pack_B v2.0");
+  fs::create_directories(srcA / "Assets");
+  fs::create_directories(srcB / "Assets");
+  writeFile(srcA / "Assets" / "a.bin", "aaa\n");
+  writeFile(srcB / "Assets" / "b.bin", "bbb\n");
+
+  OmModPack packA(&chan);
+  OmModPack packB(&chan);
+  expect(packA.parseSource(widePath(srcA)), "OMM preset fixture package A parsing failed");
+  expect(packB.parseSource(widePath(srcB)), "OMM preset fixture package B parsing failed");
+  chan.addPack(&packA);
+  chan.addPack(&packB);
+
+  // Create a preset definition file
+  const fs::path psetPath = temp.path("test_preset.omx");
+  {
+    OmXmlConf xml(OM_XMAGIC_PST);
+    xml.addChild(L"uuid").setContent(L"{test-preset-1}");
+    xml.addChild(L"title").setContent(L"Test Preset");
+    expect(xml.save(widePath(psetPath)), "OMM preset fixture creation failed");
+  }
+
+  OmModPset pset(&hub);
+  expect(pset.open(widePath(psetPath)), "OMM preset open failed");
+  expect(pset.uuid() == L"{test-preset-1}", "OMM preset uuid changed");
+  expect(pset.title() == L"Test Preset", "OMM preset title changed");
+
+  // Add setup entries
+  pset.addSetupEntry(&chan, &packA);
+  pset.addSetupEntry(&chan, &packB);
+  expect(pset.setupCount() == 1, "OMM preset setup count changed");
+  expect(pset.setupEntryCount(&chan) == 2, "OMM preset install list count changed");
+  expect(pset.setupHasEntry(&chan, &packA), "OMM preset install list missing package A");
+  expect(pset.setupHasEntry(&chan, &packB), "OMM preset install list missing package B");
+
+  // Resolve entries back to packages
+  expect(pset.getSetupEntry(&chan, 0) != nullptr, "OMM preset getSetupEntry returned null");
+  OmPModPackArray mod_ls;
+  expect(pset.getSetupEntryList(&chan, &mod_ls) == 2, "OMM preset getSetupEntryList count changed");
+
+  // Remove an entry
+  expect(pset.deleteSetupEntry(&chan, packA.iden()), "OMM preset deleteSetupEntry failed");
+  expect(pset.setupEntryCount(&chan) == 1, "OMM preset install list count after delete changed");
+  expect(!pset.setupHasEntry(&chan, &packA), "OMM preset install list still has package A");
+
+  // Save and reload: entries persist
+  pset.save();
+  OmModPset pset2(&hub);
+  expect(pset2.open(widePath(psetPath)), "OMM preset reload failed");
+  expect(pset2.setupEntryCount(&chan) == 1, "OMM preset reloaded install list count changed");
+  expect(pset2.setupHasEntry(&chan, &packB), "OMM preset reloaded install list missing package B");
+}
+
+void testPresetRepairDropsGhostReferences()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+
+  TestModHub hub;
+  TestModChan chan(L"{test-channel-1}", Om_concatPaths(root, L"target"), Om_concatPaths(root, L"backup"));
+  hub.addChannel(&chan);
+
+  // Preset referencing a non-existent channel and a non-existent package
+  const fs::path psetPath = temp.path("ghost_preset.omx");
+  {
+    OmXmlConf xml(OM_XMAGIC_PST);
+    xml.addChild(L"uuid").setContent(L"{test-preset-1}");
+    xml.addChild(L"title").setContent(L"Ghost Preset");
+    OmXmlNode setupGhost = xml.addChild(L"setup");
+    setupGhost.setAttr(L"uuid", L"{nonexistent-channel}");
+    setupGhost.addChild(L"install").setAttr(L"ident", L"Ghost_Pack v1.0");
+    OmXmlNode setupReal = xml.addChild(L"setup");
+    setupReal.setAttr(L"uuid", L"{test-channel-1}");
+    setupReal.addChild(L"install").setAttr(L"ident", L"Ghost_Pack v1.0");
+    expect(xml.save(widePath(psetPath)), "OMM ghost preset fixture creation failed");
+  }
+
+  OmModPset pset(&hub);
+  expect(pset.open(widePath(psetPath)), "OMM ghost preset open failed");
+
+  // repair() runs on open: the ghost channel setup is dropped, and the
+  // ghost package reference in the real channel setup is dropped too.
+  expect(pset.setupCount() == 1, "OMM preset repair did not drop the ghost channel setup");
+  expect(pset.setupEntryCount(&chan) == 0, "OMM preset repair did not drop the ghost package reference");
+}
+
+void testBackupRejectsMalformedHash()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+
+  // Build a backup directory with a malformed (non 16-hex-digit) hash
+  const fs::path bckDir = temp.path("backup") / "Route_Pack v1.2";
+  fs::create_directories(bckDir / "root");
+  {
+    OmXmlConf xml(OM_XMAGIC_BCK);
+    xml.addChild(L"ident").setContent(L"Route_Pack v1.2");
+    xml.addChild(L"hash").setContent(L"not-a-valid-hash");  // malformed per ADR 0004
+    xml.addChild(L"backup").setContent(L"root");
+    expect(xml.save(widePath(bckDir / "ModBack.xml")), "OMM malformed backup fixture creation failed");
+  }
+
+  OmModPack pack;
+  expect(!pack.parseBackup(widePath(bckDir)),
+    "OMM package parseBackup accepted a malformed backup hash");
+  expect(!pack.hasBackup(), "OMM package retained backup after malformed hash rejection");
+
+  // A well-formed 16-hex-digit hash is accepted
+  const fs::path bckDir2 = temp.path("backup2") / "Route_Pack v1.2";
+  fs::create_directories(bckDir2 / "root");
+  {
+    OmXmlConf xml(OM_XMAGIC_BCK);
+    xml.addChild(L"ident").setContent(L"Route_Pack v1.2");
+    xml.addChild(L"hash").setContent(Om_uint64ToStr(Om_getXXHash3(L"Route_Pack v1.2")));
+    xml.addChild(L"backup").setContent(L"root");
+    expect(xml.save(widePath(bckDir2 / "ModBack.xml")), "OMM valid backup fixture creation failed");
+  }
+
+  OmModPack pack2;
+  expect(pack2.parseBackup(widePath(bckDir2)), "OMM package parseBackup rejected a valid backup hash");
+  expect(pack2.hasBackup(), "OMM package has no backup after valid parse");
+  expect(pack2.iden() == L"Route_Pack v1.2", "OMM package backup identity changed");
+}
 }
 
 int main()
@@ -730,7 +1116,12 @@ int main()
     {"OMM canonical hash vectors", testCanonicalHashVectors},
     {"OMM strict persisted numbers", testStrictPersistedNumbers},
     {"OMM path collision detection", testPathCollisionDetection},
-    {"OMM legacy XML roundtrip", testLegacyXmlRoundtrip}
+    {"OMM legacy XML roundtrip", testLegacyXmlRoundtrip},
+    {"OMM package source parsing", testPackageSourceParsing},
+    {"OMM package backup/restore roundtrip", testPackageBackupRestoreRoundtrip},
+    {"OMM preset setup lists", testPresetSetupLists},
+    {"OMM preset repair drops ghost references", testPresetRepairDropsGhostReferences},
+    {"OMM backup rejects malformed hash", testBackupRejectsMalformedHash}
   };
 
   std::size_t failures = 0;

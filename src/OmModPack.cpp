@@ -26,8 +26,14 @@
 #include "OmUtilPkg.h"
 #include "OmUtilB64.h"
 #include <ctime>
+#ifndef _WIN32
+#include <chrono>
+#include <thread>
+#endif
 
+#ifdef _WIN32
 #include "OmModChan.h"
+#endif
 
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmModPack.h"
@@ -61,7 +67,7 @@ OmModPack::OmModPack() :
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-OmModPack::OmModPack(OmModChan* ModChan) :
+OmModPack::OmModPack(OmModChanBase* ModChan) :
   _ModChan(ModChan),
   _hash(0),
   _has_src(false),
@@ -86,6 +92,17 @@ OmModPack::~OmModPack()
 {
 
 }
+
+#ifdef _WIN32
+///
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///
+OmModChan* OmModPack::ModChan() const
+{
+  // On Windows the linked channel is always a concrete OmModChan.
+  return static_cast<OmModChan*>(this->_ModChan);
+}
+#endif
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
@@ -195,6 +212,7 @@ void OmModPack::_src_parse_dir(OmModEntryArray* entries, const OmWString& orig, 
   OmModEntry_t entry;
   entry.cdid = -1;
 
+#ifdef _WIN32
   OmWString srch(orig);
   srch += L"\\*";
 
@@ -240,6 +258,42 @@ void OmModPack::_src_parse_dir(OmModEntryArray* entries, const OmWString& orig, 
     } while(FindNextFileW(hnd, &fd));
   }
   FindClose(hnd);
+#else
+  // POSIX directory traversal through the portable filesystem interface.
+  // Om_lsAll filters hidden entries and returns entry names relative to orig.
+  OmWStringArray names;
+  Om_lsAll(&names, orig, false, false);
+
+  for(size_t i = 0; i < names.size(); ++i) {
+
+    // prevent leading separator
+    if(from.empty()) {
+      item = L"";
+    } else {
+      item = from; item += L"/"; 
+    }
+
+    item += names[i];
+
+    entry.path = item;
+
+    root = orig; root += L"/"; root += names[i];
+
+    if(Om_isDir(root)) {
+
+      entry.attr = OM_MODENTRY_DIR;
+      entries->push_back(entry);
+
+      // go deeper in tree
+      OmModPack::_src_parse_dir(entries, root, item);
+
+    } else {
+
+      entry.attr = 0;
+      entries->push_back(entry);
+    }
+  }
+#endif
 }
 
 ///
@@ -867,7 +921,8 @@ bool OmModPack::parseBackup(const OmWString& path)
 
     for(size_t i = 0; i < files_ls.size(); ++i) {
 
-      if(Om_extensionMatches(files_ls[i], OM_BCK_DEF_FILE_EXT) || Om_namesMatches(files_ls[i], L"ModBack.xml")) {
+      // Compare the filename part: Om_lsFile returns absolute paths.
+      if(Om_extensionMatches(files_ls[i], OM_BCK_DEF_FILE_EXT) || Om_namesMatches(Om_getFilePart(files_ls[i]), L"ModBack.xml")) {
 
         if(!backup_cfg.load(files_ls[i], OM_XMAGIC_BCK)) {
           this->_error(L"parseBackup", Om_errZipExtr(L"definition file", files_ls[i], backup_cfg.lastErrorStr()));
@@ -951,7 +1006,12 @@ bool OmModPack::parseBackup(const OmWString& path)
 
     bck_iden = backup_cfg.child(L"ident").content();
 
-    bck_hash = Om_strToUint64(backup_cfg.child(L"hash").content());
+    // Backup identity hash is exactly 16 hexadecimal digits (ADR 0004).
+    // Malformed values are rejected, never guessed.
+    if(!Om_parseHash64(&bck_hash, backup_cfg.child(L"hash").content())) {
+      this->_error(L"parseBackup", L"definition file has an invalid hash value");
+      return false;
+    }
 
 
     OmXmlNodeArray xml_node_ls;
@@ -995,8 +1055,15 @@ bool OmModPack::parseBackup(const OmWString& path)
       OmXmlNodeArray xml_hash_ls;
       backup_cfg.child(L"overlap").children(xml_hash_ls, L"hash");
 
-      for(size_t i = 0; i < xml_hash_ls.size(); ++i)
-        this->_bck_overlap.push_back(Om_strToUint64(xml_hash_ls[i].content()));
+      for(size_t i = 0; i < xml_hash_ls.size(); ++i) {
+        uint64_t overlap_hash = 0;
+        // Overlap hashes are exactly 16 hexadecimal digits (ADR 0004).
+        if(!Om_parseHash64(&overlap_hash, xml_hash_ls[i].content())) {
+          this->_error(L"parseBackup", L"definition file has an invalid overlap hash value");
+          return false;
+        }
+        this->_bck_overlap.push_back(overlap_hash);
+      }
     }
 
   } else {
@@ -1190,13 +1257,13 @@ OmResult OmModPack::makeBackup(Om_progressCb progress_cb, void* user_ptr)
 
   OmWString bck_name = Om_getFilePart(this->_src_path);
 
-  OmWString bck_path = this->_ModChan->backupPath() + L"\\";
+  OmWString bck_path = this->_ModChan->backupPath();
 
   if(isdir) {
 
-    bck_path += bck_name;
+    Om_concatPaths(bck_path, bck_path, bck_name);
 
-    bck_root = bck_path + L"\\" + BACKUP_DATA_ROOT_DIR;
+    Om_concatPaths(bck_root, bck_path, BACKUP_DATA_ROOT_DIR);
 
     int32_t result = Om_dirCreateRecursive(bck_root);
     if(result != 0) {
@@ -1208,7 +1275,7 @@ OmResult OmModPack::makeBackup(Om_progressCb progress_cb, void* user_ptr)
   } else {
 
     bck_name += L"." OM_BCK_FILE_EXT;
-    bck_path += bck_name;
+    Om_concatPaths(bck_path, bck_path, bck_name);
 
     bck_root = BACKUP_DATA_ROOT_DIR;
 
@@ -1339,7 +1406,11 @@ OmResult OmModPack::makeBackup(Om_progressCb progress_cb, void* user_ptr)
     }
 
     #ifdef DEBUG
+    #ifdef _WIN32
     Sleep(50); //< for debug
+    #else
+    std::this_thread::sleep_for(std::chrono::milliseconds(50)); //< for debug
+    #endif
     #endif
   }
 
@@ -1373,7 +1444,8 @@ OmResult OmModPack::makeBackup(Om_progressCb progress_cb, void* user_ptr)
 
   if(isdir) {
 
-    OmWString cfg_path = bck_path + L"\\ModBack.xml";
+    OmWString cfg_path;
+    Om_concatPaths(cfg_path, bck_path, L"ModBack.xml");
 
     if(!backup_cfg.save(cfg_path)) {
       this->_error(L"makeBackup", Om_errSave(L"definition file", cfg_path, backup_cfg.lastErrorStr()));
@@ -1510,7 +1582,11 @@ OmResult OmModPack::restoreData(Om_progressCb progress_cb, void* user_ptr, bool 
     }
 
     #ifdef DEBUG
+    #ifdef _WIN32
     Sleep(50); //< for debug
+    #else
+    std::this_thread::sleep_for(std::chrono::milliseconds(50)); //< for debug
+    #endif
     #endif
   }
 
@@ -1565,7 +1641,11 @@ OmResult OmModPack::restoreData(Om_progressCb progress_cb, void* user_ptr, bool 
     }
 
     #ifdef DEBUG
+    #ifdef _WIN32
     Sleep(50); //< for debug
+    #else
+    std::this_thread::sleep_for(std::chrono::milliseconds(50)); //< for debug
+    #endif
     #endif
   }
 
@@ -1710,7 +1790,11 @@ OmResult OmModPack::applySource(Om_progressCb progress_cb, void* user_ptr)
     }
 
     #ifdef DEBUG
+    #ifdef _WIN32
     Sleep(50); //< for debug
+    #else
+    std::this_thread::sleep_for(std::chrono::milliseconds(50)); //< for debug
+    #endif
     #endif
   }
 
@@ -1897,7 +1981,11 @@ OmResult OmModPack::saveAs(const OmWString& path, int32_t method, int32_t level,
     }
 
     #ifdef DEBUG
+    #ifdef _WIN32
     Sleep(50); //< for debug
+    #else
+    std::this_thread::sleep_for(std::chrono::milliseconds(50)); //< for debug
+    #endif
     #endif
   }
 
@@ -1979,6 +2067,7 @@ OmResult OmModPack::saveAs(const OmWString& path, int32_t method, int32_t level,
   }
 
   // add picture reference (will be added to zip later)
+#ifndef OM_IMAGE_STUB
   if(this->_thumbnail.valid()) {
 
     /* old format, deprecated
@@ -2026,6 +2115,7 @@ OmResult OmModPack::saveAs(const OmWString& path, int32_t method, int32_t level,
       output_cfg.addChild(L"thumbnail").setContent(data_uri);
     }
   }
+#endif // OM_IMAGE_STUB
 
   // finally add the definition file
   OmCString cfg_data = output_cfg.data();
