@@ -457,9 +457,6 @@ bool OmNetPack::startDownload(Om_downloadCb download_cb, Om_resultCb result_cb, 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 bool OmNetPack::finalizeDownload()
 {
   if(this->_dnl_result != OM_RESULT_OK) {
@@ -686,11 +683,7 @@ void OmNetPack::_dnl_result_fn(void* ptr, OmResult result, uint64_t param)
 }
 
 ///
-///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
 {

@@ -15,12 +15,13 @@
   along with Open Mod Manager. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "OmUtilStr.h"
-#include "OmUtilPort.h"
 
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmConnect.h"
 
 #ifdef OM_ENABLE_NET
+
+#include "OmUtilPort.h"
 
 #include <curl/curl.h>
 
