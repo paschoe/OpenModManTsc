@@ -1518,25 +1518,40 @@ void testConcreteChannelRejectsCollisions()
   nameContext.reset();
 
   // Import preflights every source and destination before creating output.
+  // Sources whose parsed names differ only by letter case produce distinct
+  // destination spellings that share one portable collision key.
   const fs::path importLibrary = temp.path("import-library");
   const fs::path importSources = temp.path("import-sources");
+  OmWString firstImportPath;
+  OmWString secondImportPath;
+#ifdef _WIN32
+  // NTFS cannot store case-variant siblings: import one physical directory
+  // through two case-variant path spellings. Lookup is case-insensitive,
+  // while the parsed identity keeps the spelling passed by the caller.
   const fs::path validSource = importSources / "Valid Pack v1.0";
-  const fs::path secondValidSource = importSources / "Valid_Pack v1.0";
+  fs::create_directories(validSource / "Assets");
+  writeFile(validSource / "Assets" / "valid.bin", "valid\n");
+  firstImportPath = widePath(validSource);
+  secondImportPath = widePath(importSources / "VALID PACK v1.0");
+#else
+  const fs::path validSource = importSources / "Valid Pack v1.0";
+  const fs::path secondValidSource = importSources / "VALID PACK v1.0";
   fs::create_directories(validSource / "Assets");
   fs::create_directories(secondValidSource / "Assets");
   writeFile(validSource / "Assets" / "valid.bin", "valid\n");
   writeFile(secondValidSource / "Assets" / "other.bin", "other\n");
+  firstImportPath = widePath(validSource);
+  secondImportPath = widePath(secondValidSource);
+#endif
   std::unique_ptr<ChannelContext> importContext = openChannel(importLibrary, temp.path("import-backup"));
   OmModChan* importChan = importContext->chan.get();
 
-  // Distinct physical directory names normalize to the same import filename:
-  // underscores become display spaces, then spaces become destination underscores.
   OmModPack firstImport(importChan);
   OmModPack secondImport(importChan);
-  expect(firstImport.parseSource(widePath(validSource)) &&
-    secondImport.parseSource(widePath(secondValidSource)),
+  expect(firstImport.parseSource(firstImportPath) &&
+    secondImport.parseSource(secondImportPath),
     "OMM import destination fixture sources did not parse");
-  expect(firstImport.name() == L"Valid Pack" && secondImport.name() == L"Valid Pack" &&
+  expect(firstImport.name() == L"Valid Pack" && secondImport.name() == L"VALID PACK" &&
     firstImport.version() == secondImport.version(),
     "OMM import destination fixture identities changed");
   OmWString firstDestinationKey;
@@ -1545,35 +1560,44 @@ void testConcreteChannelRejectsCollisions()
     Om_spacesToUnderscores(firstImport.name()) + L"_v" + firstImport.version().asString() + L".ozp");
   const OmWString secondDestination = Om_concatPaths(importChan->libraryPath(),
     Om_spacesToUnderscores(secondImport.name()) + L"_v" + secondImport.version().asString() + L".ozp");
-  expect(firstDestination == secondDestination &&
+  expect(firstDestination != secondDestination &&
     Om_pathCollisionKey(&firstDestinationKey, Om_getFilePart(firstDestination)) &&
     Om_pathCollisionKey(&secondDestinationKey, Om_getFilePart(secondDestination)) &&
     firstDestinationKey == secondDestinationKey,
     "OMM import destination fixture does not exercise a filename collision");
 
-  const OmWStringArray importPaths = {widePath(validSource), widePath(secondValidSource)};
+  const OmWStringArray importPaths = {firstImportPath, secondImportPath};
   expect(importChan->importToLibrary(importPaths) == OM_RESULT_ERROR && directoryEmpty(importLibrary),
     "OMM Channel created an import before rejecting destination-name collisions");
+  // The rejection must come from the destination preflight, not from a
+  // later saveAs failure: the error identifies both colliding spellings.
+  expect(importChan->lastError().find(L"Valid_Pack_v1.0.ozp") != OmWString::npos &&
+    importChan->lastError().find(L"VALID_PACK_v1.0.ozp") != OmWString::npos,
+    "OMM import destination collision was not rejected at preflight");
   importContext.reset();
 
-#ifndef _WIN32
   // A colliding payload in any source also prevents the whole import batch.
+  // Archive entries can hold case variants on every host filesystem, and the
+  // rejection happens while parsing the source, before any saveAs attempt.
   const fs::path payloadImportLibrary = temp.path("payload-import-library");
   const fs::path payloadImportSources = temp.path("payload-import-sources");
   const fs::path payloadValidSource = payloadImportSources / "Valid_Pack v1.0";
-  const fs::path collidingSource = payloadImportSources / "Collision_Pack v1.0";
+  const fs::path collidingSource = payloadImportSources / "Collision_Pack v1.0.ozp";
   fs::create_directories(payloadValidSource / "Assets");
-  fs::create_directories(collidingSource / "Assets");
   writeFile(payloadValidSource / "Assets" / "valid.bin", "valid\n");
-  writeFile(collidingSource / "Assets" / "case.bin", "lower\n");
-  writeFile(collidingSource / "Assets" / "CASE.BIN", "upper\n");
+  writePackageArchive(collidingSource, L"Collision_Pack v1.0", {
+    {L"Assets/case.bin", "lower\n"},
+    {L"Assets/CASE.BIN", "upper\n"}
+  });
   std::unique_ptr<ChannelContext> payloadImportContext = openChannel(payloadImportLibrary, temp.path("payload-import-backup"));
   OmModChan* payloadImportChan = payloadImportContext->chan.get();
   const OmWStringArray payloadImportPaths = {widePath(payloadValidSource), widePath(collidingSource)};
   expect(payloadImportChan->importToLibrary(payloadImportPaths) == OM_RESULT_ERROR && directoryEmpty(payloadImportLibrary),
     "OMM Channel created a partial import before rejecting a colliding source");
+  expect(payloadImportChan->lastError().find(L"case.bin") != OmWString::npos &&
+    payloadImportChan->lastError().find(L"CASE.BIN") != OmWString::npos,
+    "OMM import payload collision was not rejected while parsing the source");
   payloadImportContext.reset();
-#endif
 
   // Exact original paths in two Packages remain an intended OMM overlap.
   const fs::path overlapLibrary = temp.path("overlap-library");
