@@ -9,6 +9,12 @@ option(OM_ENABLE_ZSTD "Enable Zstandard archives through libzstd" ON)
 option(OM_ENABLE_IMAGE "Enable image/thumbnail support (jpeg, png, gif codecs)" ON)
 option(OM_ENABLE_NET "Enable networking through libcurl (repository queries and downloads)" OFF)
 
+# Tell vcpkg to install the curl feature when networking is enabled.
+# Must be set before project() so the toolchain sees it during manifest install.
+if(OM_ENABLE_NET)
+    set(VCPKG_MANIFEST_FEATURES "networking")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)

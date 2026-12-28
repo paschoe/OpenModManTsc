@@ -5,5 +5,13 @@
     "zlib",
     "liblzma",
     "zstd"
-  ]
+  ],
+  "features": {
+    "networking": {
+      "description": "Repository networking via libcurl (requires OM_ENABLE_NET=ON)",
+      "dependencies": [
+        "curl"
+      ]
+    }
+  }
 }
