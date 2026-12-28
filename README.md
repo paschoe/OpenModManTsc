@@ -8,6 +8,10 @@ The port covers the full OMM domain — utilities, archives, hashing, Package/Pr
 
 The compression options default to ON; set `OM_ENABLE_ZLIB`, `OM_ENABLE_LZMA`, or `OM_ENABLE_ZSTD` to OFF only for an intentionally reduced archive build. Use a fresh build directory so stale results cannot be mistaken for current verification. Build directories matching `build*/` are ignored.
 
+### Linux — dev container (Debian 12, zero setup)
+
+A pre-configured dev container is available in `.devcontainer/`. Open the repository in VS Code and select "Reopen in Container", or use the [Dev Containers CLI](https://github.com/devcontainers/cli). All dependencies (CMake, G++, zlib, liblzma, zstd, wxWidgets) are pre-installed. See `.devcontainer/README.md` for details.
+
 ### Linux — system packages (simplest for local development)
 
 ```sh
