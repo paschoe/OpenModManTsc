@@ -17,11 +17,11 @@ Reuse OMM's architecture — not a rewrite. Both platforms are required end targ
 - Image codecs: BMP/JPEG/PNG/GIF load/save, thumbnails (vendored, `OM_ENABLE_IMAGE`)
 - Repository readers: `OmNetRepo`/`OmNetPack` XML parse/save, legacy schema migration
 - Directory monitoring: POSIX inotify + Win32 `ReadDirectoryChangesW` (both fixed and verified)
-- Async operations: `queueModOps` + `queuePresets` on POSIX (`std::thread`), Win32 unchanged
+- Async operations: `queueModOps` + `queuePresets` on POSIX (`std::thread`), Win32 unchanged — CI verified both platforms (`81745fc`)
 
 ## In progress
 
-- Async operations slice (`81745fc`): sandbox green, Windows CI pending
+Nothing currently in flight.
 
 ## Not yet done
 
