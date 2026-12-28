@@ -10,7 +10,7 @@
 		"ghcr.io/devcontainers/features/git:1": {},
 		"ghcr.io/devcontainers/features/github-cli:1": {}
 	},
-	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends \\\n\tcmake \\\n\tninja-build \\\n\tg++ \\\n\tgdb \\\n\tzlib1g-dev \\\n\tliblzma-dev \\\n\tlibzstd-dev \\\n\tlibwxgtk3.2-dev \\\n\t&& sudo rm -rf /var/lib/apt/lists/*",
+	"postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends \\\n\tcmake \\\n\tninja-build \\\n\tg++ \\\n\tgdb \\\n\tpython3 \\\n\tzlib1g-dev \\\n\tliblzma-dev \\\n\tlibzstd-dev \\\n\tlibcurl4-openssl-dev \\\n\tlibwxgtk3.2-dev \\\n\t&& sudo rm -rf /var/lib/apt/lists/*",
 	"customizations": {
 		"vscode": {
 			"extensions": [

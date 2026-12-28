@@ -15,15 +15,18 @@
   along with Open Mod Manager. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "OmUtilStr.h"
+#include "OmUtilPort.h"
 
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmConnect.h"
 
-#if defined(_WIN32) && defined(OM_ENABLE_NET)
+#ifdef OM_ENABLE_NET
 
 #include <curl/curl.h>
 
+#ifdef _WIN32
 #include <winsock.h>
+#endif
 
 /// \brief Optimum buffer size
 ///
@@ -60,7 +63,7 @@ static inline void __curl_init()
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 OmConnect::OmConnect() :
   _heasy(nullptr),
@@ -72,6 +75,9 @@ OmConnect::OmConnect() :
   _req_result_cb(nullptr),
   _req_download_cb(nullptr),
   _req_abort(false),
+#ifndef _WIN32
+  _perform_active(false),
+#endif
   _req_max_rate(0),
   _get_data_buf(nullptr),
   _get_data_len(0),
@@ -79,19 +85,24 @@ OmConnect::OmConnect() :
   _get_file_hnd(nullptr),
   _get_file_own(false),
   _rate_accu(0),
+#ifdef _WIN32
   _rate_time(0.0),
+#endif
   _progress_off(0L),
   _progress_tot(0L),
   _progress_now(0L),
-  _progress_bps(0.0),
+  _progress_bps(0.0)
+#ifdef _WIN32
+  ,
   _perform_hth(nullptr),
   _perform_hwo(nullptr)
+#endif
 {
 
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 OmConnect::~OmConnect()
 {
@@ -100,17 +111,25 @@ OmConnect::~OmConnect()
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 void OmConnect::clear()
 {
+#ifdef _WIN32
   Om_threadClear(this->_perform_hth, this->_perform_hwo);
   this->_perform_hth = nullptr;
   this->_perform_hwo = nullptr;
+#else
+  // Join the worker thread if it finished. This is always called from the
+  // main thread (destructor, next request, or explicit clear), never from
+  // the worker thread itself — _perform_end_fn does not call clear() on POSIX.
+  if(this->_perform_th.joinable())
+    this->_perform_th.join();
+#endif
 
   if(this->_heasy) {
     if(this->_hmult)
-      curl_multi_remove_handle(reinterpret_cast<CURLM*>(this->_hmult), this->_heasy);
+      curl_multi_remove_handle(reinterpret_cast<CURLM*>(this->_hmult), reinterpret_cast<CURL*>(this->_heasy));
     curl_easy_cleanup(reinterpret_cast<CURL*>(this->_heasy));
     this->_heasy = nullptr;
   }
@@ -129,6 +148,9 @@ void OmConnect::clear()
   this->_req_result_cb = nullptr;
   this->_req_download_cb = nullptr;
   this->_req_abort = false;
+#ifndef _WIN32
+  this->_perform_active = false;
+#endif
   this->_req_max_rate = 0;
 
   if(this->_get_data_buf) {
@@ -138,11 +160,20 @@ void OmConnect::clear()
   this->_get_data_len = 0;
   this->_get_data_cap = 0;
 
+  if(this->_get_file_own && this->_get_file_hnd) {
+#ifdef _WIN32
+    CloseHandle(this->_get_file_hnd);
+#else
+    fclose(static_cast<FILE*>(this->_get_file_hnd));
+#endif
+  }
   this->_get_file_hnd = nullptr;
   this->_get_file_own = false;
 
   this->_rate_accu = 0;
+#ifdef _WIN32
   this->_rate_time = 0.0;
+#endif
 
   this->_progress_off = 0L;
   this->_progress_tot = 0L;
@@ -151,7 +182,7 @@ void OmConnect::clear()
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 OmResult OmConnect::requestHttpGet(const OmWString& url, OmCString* reponse, uint32_t rate)
 {
@@ -167,7 +198,6 @@ OmResult OmConnect::requestHttpGet(const OmWString& url, OmCString* reponse, uin
 
   this->_req_url.clear();
   Om_urlEscape(&this->_req_url, url);
-  //this->_req_url = curl_easy_escape(curl_easy, Om_toUTF8(url).c_str(), 0); //< this is "too much" escaping, and does not work
 
   curl_easy_setopt(curl_easy, CURLOPT_URL, this->_req_url.c_str());
 
@@ -212,8 +242,10 @@ OmResult OmConnect::requestHttpGet(const OmWString& url, OmCString* reponse, uin
 
   curl_multi_add_handle(curl_mult, curl_easy);
 
+#ifdef _WIN32
   // artificially set peforming thread handle
   this->_perform_hth = reinterpret_cast<void*>(0x1);
+#endif
 
   // number of running handles
   int32_t running_count = 1;
@@ -285,19 +317,30 @@ OmResult OmConnect::requestHttpGet(const OmWString& url, OmCString* reponse, uin
     result = (this->_req_result == CURLE_OK) ? OM_RESULT_OK : OM_RESULT_ERROR;
   }
 
+#ifdef _WIN32
   // reset performing thread handle
   this->_perform_hth = nullptr;
+#endif
 
   return result;
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 bool OmConnect::requestHttpGet(const OmWString& url, Om_responseCb response_cb, void* user_ptr, uint32_t rate)
 {
+#ifdef _WIN32
   if(this->_perform_hth)
     return false;
+#else
+  std::lock_guard<std::mutex> lock(this->_perform_mutex);
+  // Join a previously completed worker before potentially starting a new one.
+  if(this->_perform_th.joinable())
+    this->_perform_th.join();
+  if(this->_perform_active)
+    return false;
+#endif
 
   __curl_init();
 
@@ -310,7 +353,6 @@ bool OmConnect::requestHttpGet(const OmWString& url, Om_responseCb response_cb, 
 
   this->_req_url.clear();
   Om_urlEscape(&this->_req_url, url);
-  //this->_req_url = curl_easy_escape(curl_easy, Om_toUTF8(url).c_str(), 0); //< this is "too much" escaping, and does not work
 
   curl_easy_setopt(curl_easy, CURLOPT_URL, this->_req_url.c_str());
 
@@ -329,27 +371,50 @@ bool OmConnect::requestHttpGet(const OmWString& url, Om_responseCb response_cb, 
 
   this->_req_abort = false;
 
+#ifdef _WIN32
   // launch new download thread
   this->_perform_hth = Om_threadCreate(OmConnect::_perform_run_fn, this);
 
   // register wait object to track thread end
   this->_perform_hwo = Om_threadWaitEnd(this->_perform_hth, OmConnect::_perform_end_fn, this);
+#else
+  this->_perform_active = true;
+  // launch new download thread: the worker runs _perform_run_fn then
+  // _perform_end_fn sequentially, mirroring the Win32 thread-pool wait
+  // callback pattern. _perform_end_fn fires callbacks but does NOT call
+  // clear() — the thread remains joinable until the next request, clear(),
+  // or destructor joins it from the main thread.
+  this->_perform_th = std::thread([this]() {
+    OmConnect::_perform_run_fn(this);
+    OmConnect::_perform_end_fn(this);
+    this->_perform_active = false;
+  });
+#endif
 
   return true;
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 bool OmConnect::requestHttpGet(const OmWString& url, const OmWString& path, bool resume, Om_resultCb result_cb, Om_downloadCb download_cb, void* user_ptr, uint32_t rate)
 {
+#ifdef _WIN32
   if(this->_perform_hth)
     return false;
+#else
+  std::lock_guard<std::mutex> lock(this->_perform_mutex);
+  if(this->_perform_th.joinable())
+    this->_perform_th.join();
+  if(this->_perform_active)
+    return false;
+#endif
 
   __curl_init();
 
   this->clear();
 
+#ifdef _WIN32
   DWORD disp = resume ? OPEN_ALWAYS : CREATE_ALWAYS;
 
   this->_get_file_hnd = CreateFileW(  path.c_str(),
@@ -370,6 +435,33 @@ bool OmConnect::requestHttpGet(const OmWString& url, const OmWString& path, bool
   LARGE_INTEGER FileSize;
   GetFileSizeEx(static_cast<HANDLE>(this->_get_file_hnd), &FileSize);
   int64_t resume_off = FileSize.QuadPart;
+#else
+  const char* mode = resume ? "r+b" : "w+b";
+  FILE* fp = fopen(OmPort::toPath(path).string().c_str(), mode);
+
+  // if resume requested but file does not exist yet, create it
+  if(!fp && resume) {
+    fp = fopen(OmPort::toPath(path).string().c_str(), "w+b");
+  }
+
+  if(!fp) {
+    return false;
+  }
+
+  this->_get_file_hnd = static_cast<void*>(fp);
+
+  // to close file handle at end
+  this->_get_file_own = true;
+
+  // get current file size for resume offset
+  int64_t resume_off = 0;
+  if(resume) {
+    fseek(fp, 0, SEEK_END);
+    long pos = ftell(fp);
+    if(pos > 0)
+      resume_off = static_cast<int64_t>(pos);
+  }
+#endif
 
   this->_heasy = curl_easy_init();
   this->_hmult = curl_multi_init();
@@ -378,7 +470,6 @@ bool OmConnect::requestHttpGet(const OmWString& url, const OmWString& path, bool
 
   this->_req_url.clear();
   Om_urlEscape(&this->_req_url, url);
-  //this->_req_url = curl_easy_escape(curl_easy, Om_toUTF8(url).c_str(), 0); //< this is "too much" escaping, and does not work
 
   curl_easy_setopt(curl_easy, CURLOPT_URL, this->_req_url.c_str());
 
@@ -399,7 +490,11 @@ bool OmConnect::requestHttpGet(const OmWString& url, const OmWString& path, bool
     std::cout << "DEBUG => OmConnect::requestHttpGet : resume from :" << resume_off << "\n";
     #endif // DEBUG
 
+#ifdef _WIN32
     SetFilePointer(static_cast<HANDLE>(this->_get_file_hnd), 0, nullptr, FILE_END);
+#else
+    fseek(static_cast<FILE*>(this->_get_file_hnd), 0, SEEK_END);
+#endif
     curl_easy_setopt(curl_easy, CURLOPT_RESUME_FROM_LARGE, resume_off);
     this->_progress_off = resume_off;
   }
@@ -413,7 +508,11 @@ bool OmConnect::requestHttpGet(const OmWString& url, const OmWString& path, bool
 
   // initialize download statistics
   this->_rate_accu = 0;
+#ifdef _WIN32
   this->_rate_time = clock();
+#else
+  this->_rate_time = std::chrono::steady_clock::now();
+#endif
 
   this->_progress_tot = 0L;
   this->_progress_now = 0L;
@@ -421,31 +520,54 @@ bool OmConnect::requestHttpGet(const OmWString& url, const OmWString& path, bool
 
   this->_req_abort = false;
 
+#ifdef _WIN32
   // launch new download thread
   this->_perform_hth = Om_threadCreate(OmConnect::_perform_run_fn, this);
   // register wait object to track thread end
   this->_perform_hwo = Om_threadWaitEnd(this->_perform_hth, OmConnect::_perform_end_fn, this);
+#else
+  this->_perform_active = true;
+  this->_perform_th = std::thread([this]() {
+    OmConnect::_perform_run_fn(this);
+    OmConnect::_perform_end_fn(this);
+    this->_perform_active = false;
+  });
+#endif
 
   return true;
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 bool OmConnect::requestHttpGet(const OmWString& url, void* hfile, bool resume, Om_resultCb result_cb, Om_downloadCb download_cb, void* user_ptr, uint32_t rate)
 {
+#ifdef _WIN32
   if(this->_perform_hth)
     return false;
+#else
+  std::lock_guard<std::mutex> lock(this->_perform_mutex);
+  if(this->_perform_th.joinable())
+    this->_perform_th.join();
+  if(this->_perform_active)
+    return false;
+#endif
 
   __curl_init();
 
   this->clear();
 
-  this->_get_file_hnd =hfile;
+  this->_get_file_hnd = hfile;
 
+#ifdef _WIN32
   if(this->_get_file_hnd == INVALID_HANDLE_VALUE) {
     return false;
   }
+#else
+  if(this->_get_file_hnd == nullptr) {
+    return false;
+  }
+#endif
 
   // to close file handle at end
   this->_get_file_own = false;
@@ -453,9 +575,19 @@ bool OmConnect::requestHttpGet(const OmWString& url, void* hfile, bool resume, O
   int64_t resume_off = 0L;
 
   if(resume) {
+#ifdef _WIN32
     LARGE_INTEGER FileSize;
     GetFileSizeEx(static_cast<HANDLE>(this->_get_file_hnd), &FileSize);
     resume_off = FileSize.QuadPart;
+#else
+    FILE* fp = static_cast<FILE*>(this->_get_file_hnd);
+    long cur_pos = ftell(fp);
+    fseek(fp, 0, SEEK_END);
+    long end_pos = ftell(fp);
+    fseek(fp, cur_pos, SEEK_SET);
+    if(end_pos > 0)
+      resume_off = static_cast<int64_t>(end_pos);
+#endif
   }
 
   this->_heasy = curl_easy_init();
@@ -465,7 +597,6 @@ bool OmConnect::requestHttpGet(const OmWString& url, void* hfile, bool resume, O
 
   this->_req_url.clear();
   Om_urlEscape(&this->_req_url, url);
-  //this->_req_url = curl_easy_escape(curl_easy, Om_toUTF8(url).c_str(), 0); //< this is "too much" escaping, and does not work
 
   curl_easy_setopt(curl_easy, CURLOPT_URL, this->_req_url.c_str());
 
@@ -486,7 +617,11 @@ bool OmConnect::requestHttpGet(const OmWString& url, void* hfile, bool resume, O
     std::cout << "DEBUG => OmConnect::requestHttpGet : resume from :" << resume_off << "\n";
     #endif // DEBUG
 
+#ifdef _WIN32
     SetFilePointer(static_cast<HANDLE>(this->_get_file_hnd), 0, nullptr, FILE_END);
+#else
+    fseek(static_cast<FILE*>(this->_get_file_hnd), 0, SEEK_END);
+#endif
     curl_easy_setopt(curl_easy, CURLOPT_RESUME_FROM_LARGE, resume_off);
     this->_progress_off = resume_off;
   }
@@ -500,7 +635,11 @@ bool OmConnect::requestHttpGet(const OmWString& url, void* hfile, bool resume, O
 
   // initialize download statistics
   this->_rate_accu = 0;
+#ifdef _WIN32
   this->_rate_time = clock();
+#else
+  this->_rate_time = std::chrono::steady_clock::now();
+#endif
 
   this->_progress_tot = 0L;
   this->_progress_now = 0L;
@@ -508,19 +647,29 @@ bool OmConnect::requestHttpGet(const OmWString& url, void* hfile, bool resume, O
 
   this->_req_abort = false;
 
+#ifdef _WIN32
   // launch new download thread
   this->_perform_hth = Om_threadCreate(OmConnect::_perform_run_fn, this);
   // register wait object to track thread end
   this->_perform_hwo = Om_threadWaitEnd(this->_perform_hth, OmConnect::_perform_end_fn, this);
+#else
+  this->_perform_active = true;
+  this->_perform_th = std::thread([this]() {
+    OmConnect::_perform_run_fn(this);
+    OmConnect::_perform_end_fn(this);
+    this->_perform_active = false;
+  });
+#endif
 
   return true;
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 void OmConnect::abortRequest()
 {
+#ifdef _WIN32
   if(this->_perform_hth) {
 
     CURLM* curl_mult = reinterpret_cast<CURLM*>(this->_hmult);
@@ -531,21 +680,37 @@ void OmConnect::abortRequest()
     // wake up curl_multi_poll to exit loop as soon as possible
     curl_multi_wakeup(curl_mult);
   }
+#else
+  bool expected = false;
+  if(this->_req_abort.compare_exchange_strong(expected, true)) {
+    CURLM* curl_mult = reinterpret_cast<CURLM*>(this->_hmult);
+    if(curl_mult)
+      curl_multi_wakeup(curl_mult);
+  }
+#endif
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 bool OmConnect::isPerforming() const
 {
+#ifdef _WIN32
   return (this->_perform_hth != nullptr);
+#else
+  return this->_perform_active.load();
+#endif
 }
 
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#ifdef _WIN32
 DWORD WINAPI OmConnect::_perform_run_fn(void* ptr)
+#else
+void OmConnect::_perform_run_fn(void* ptr)
+#endif
 {
   #ifdef DEBUG
   std::cout << "DEBUG => OmConnect::_perform_run_fn : enter\n";
@@ -622,12 +787,19 @@ DWORD WINAPI OmConnect::_perform_run_fn(void* ptr)
   std::cout << "DEBUG => OmConnect::_perform_run_fn : _req_result=" << std::to_string(self->_req_result) << " (" << curl_easy_strerror((CURLcode)self->_req_result) << ")\n";
   #endif // DEBUG
 
+#ifdef _WIN32
   DWORD resultCode = 0;
+#endif
 
   // close file handle if instance created it
   if(self->_get_file_own && self->_get_file_hnd) {
+#ifdef _WIN32
     CloseHandle(self->_get_file_hnd);
+#else
+    fclose(static_cast<FILE*>(self->_get_file_hnd));
+#endif
     self->_get_file_hnd = nullptr;
+    self->_get_file_own = false;
   }
 
   if(self->_get_data_buf) {
@@ -664,15 +836,23 @@ DWORD WINAPI OmConnect::_perform_run_fn(void* ptr)
   std::cout << "DEBUG => OmConnect::_perform_run_fn : leave\n";
   #endif // DEBUG
 
+#ifdef _WIN32
   return resultCode;
+#endif
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#ifdef _WIN32
 VOID CALLBACK OmConnect::_perform_end_fn(void* ptr, uint8_t timer)
+#else
+void OmConnect::_perform_end_fn(void* ptr)
+#endif
 {
+#ifdef _WIN32
   OM_UNUSED(timer);
+#endif
 
   #ifdef DEBUG
   std::cout << "DEBUG => OmConnect::_perform_end : enter\n";
@@ -680,10 +860,12 @@ VOID CALLBACK OmConnect::_perform_end_fn(void* ptr, uint8_t timer)
 
   OmConnect* self = static_cast<OmConnect*>(ptr);
 
+#ifdef _WIN32
   // free and reset all thread data
   Om_threadClear(self->_perform_hth, self->_perform_hwo);
   self->_perform_hth = nullptr;
   self->_perform_hwo = nullptr;
+#endif
 
   if(self->_req_result_cb) {
 
@@ -701,12 +883,23 @@ VOID CALLBACK OmConnect::_perform_end_fn(void* ptr, uint8_t timer)
   if(self->_req_response_cb)
     self->_req_response_cb(self->_req_user_ptr, self->_get_data_buf, self->_get_data_len, self->_req_response);
 
+#ifdef _WIN32
   // clear instance
   self->clear();
+#else
+  // On POSIX, do NOT call clear() here — this runs on the worker thread and
+  // clear() would attempt to join the current thread. Instead, reset callback
+  // pointers; curl handles and data buffer are cleaned by clear() from the
+  // main thread (next request, explicit clear, or destructor).
+  self->_req_user_ptr = nullptr;
+  self->_req_response_cb = nullptr;
+  self->_req_result_cb = nullptr;
+  self->_req_download_cb = nullptr;
+#endif
 }
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 size_t OmConnect::_perform_write_mem_fn(char *recv_data, size_t recv_s, size_t recv_n, void *ptr)
 {
@@ -753,12 +946,13 @@ size_t OmConnect::_perform_write_mem_fn(char *recv_data, size_t recv_s, size_t r
 
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 size_t OmConnect::_perform_write_fio_fn(char *recv_data, size_t recv_s, size_t recv_n, void *ptr)
 {
   OmConnect* self = static_cast<OmConnect*>(ptr);
 
+#ifdef _WIN32
   DWORD dwBytesWritten;
 
   WriteFile(static_cast<HANDLE>(  self->_get_file_hnd),
@@ -771,11 +965,19 @@ size_t OmConnect::_perform_write_fio_fn(char *recv_data, size_t recv_s, size_t r
     return CURL_WRITEFUNC_ERROR;
 
   return dwBytesWritten;
+#else
+  size_t written = fwrite(recv_data, recv_s, recv_n, static_cast<FILE*>(self->_get_file_hnd));
+
+  if(self->_req_abort)
+    return CURL_WRITEFUNC_ERROR;
+
+  return written * recv_s;
+#endif
 }
 
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 int OmConnect::_perform_progress_fn(void* ptr, int64_t dltot, int64_t dlnow, int64_t ultot, int64_t ulnow)
 {
@@ -786,6 +988,7 @@ int OmConnect::_perform_progress_fn(void* ptr, int64_t dltot, int64_t dlnow, int
   self->_progress_tot = dltot + self->_progress_off;
   self->_progress_now = dlnow + self->_progress_off;
 
+#ifdef _WIN32
   double seconds = static_cast<double>(clock() - self->_rate_time) / CLOCKS_PER_SEC;
 
   if(seconds >= 0.5 && self->_rate_accu != dlnow) { // 500 Ms
@@ -793,6 +996,16 @@ int OmConnect::_perform_progress_fn(void* ptr, int64_t dltot, int64_t dlnow, int
     self->_rate_accu = dlnow;
     self->_rate_time = clock();
   }
+#else
+  auto now = std::chrono::steady_clock::now();
+  double seconds = std::chrono::duration<double>(now - self->_rate_time).count();
+
+  if(seconds >= 0.5 && self->_rate_accu != static_cast<uint32_t>(dlnow)) { // 500 Ms
+    self->_progress_bps = static_cast<double>(dlnow - self->_rate_accu) / seconds;
+    self->_rate_accu = static_cast<uint32_t>(dlnow);
+    self->_rate_time = now;
+  }
+#endif
 
   if(self->_req_download_cb) {
     if(!self->_req_download_cb( self->_req_user_ptr,
@@ -810,7 +1023,7 @@ int OmConnect::_perform_progress_fn(void* ptr, int64_t dltot, int64_t dlnow, int
 
 
 ///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 OmWString OmConnect::lastError() const
 {
@@ -823,15 +1036,14 @@ OmWString OmConnect::lastError() const
   return str;
 }
 
-#else // _WIN32 && OM_ENABLE_NET
+#else // OM_ENABLE_NET
 
 ///
-///  Stub implementation (POSIX, or Windows without OM_ENABLE_NET).
+///  Stub implementation (Windows or POSIX without OM_ENABLE_NET).
 ///
-///  Networking (libcurl) is not yet enabled. All request methods
-///  fail explicitly. A dedicated networking slice will provide the real
-///  libcurl-based implementation (enable with -DOM_ENABLE_NET=ON once
-///  libcurl is available through the vcpkg manifest).
+///  Networking (libcurl) is not enabled in this build. All request methods
+///  fail explicitly. Enable with -DOM_ENABLE_NET=ON once libcurl is available
+///  through the vcpkg manifest or system packages.
 ///
 
 OmConnect::OmConnect() :
@@ -844,6 +1056,9 @@ OmConnect::OmConnect() :
   _req_result_cb(nullptr),
   _req_download_cb(nullptr),
   _req_abort(false),
+#ifndef _WIN32
+  _perform_active(false),
+#endif
   _req_max_rate(0),
   _get_data_buf(nullptr),
   _get_data_len(0),
@@ -851,13 +1066,18 @@ OmConnect::OmConnect() :
   _get_file_hnd(nullptr),
   _get_file_own(false),
   _rate_accu(0),
+#ifdef _WIN32
   _rate_time(0.0),
+#endif
   _progress_off(0L),
   _progress_tot(0L),
   _progress_now(0L),
-  _progress_bps(0.0),
+  _progress_bps(0.0)
+#ifdef _WIN32
+  ,
   _perform_hth(nullptr),
   _perform_hwo(nullptr)
+#endif
 {
 
 }
@@ -869,6 +1089,11 @@ OmConnect::~OmConnect()
 
 void OmConnect::clear()
 {
+#ifndef _WIN32
+  if(this->_perform_th.joinable())
+    this->_perform_th.join();
+#endif
+
   this->_req_url.clear();
   this->_req_result = 0;
   this->_req_response = 0;
@@ -877,6 +1102,9 @@ void OmConnect::clear()
   this->_req_result_cb = nullptr;
   this->_req_download_cb = nullptr;
   this->_req_abort = false;
+#ifndef _WIN32
+  this->_perform_active = false;
+#endif
   this->_req_max_rate = 0;
 
   if(this->_get_data_buf) {
@@ -931,4 +1159,4 @@ OmWString OmConnect::lastError() const
   return L"networking is not available in this build";
 }
 
-#endif // _WIN32 && OM_ENABLE_NET
+#endif // OM_ENABLE_NET

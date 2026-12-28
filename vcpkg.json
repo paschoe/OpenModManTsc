@@ -4,6 +4,7 @@
   "dependencies": [
     "zlib",
     "liblzma",
-    "zstd"
+    "zstd",
+    "curl"
   ]
 }

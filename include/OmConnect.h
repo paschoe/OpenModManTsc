@@ -18,8 +18,17 @@
 #define OMCONNECT_H
 
 #include "OmBase.h"
-#if defined(_WIN32) && defined(OM_ENABLE_NET)
+
+#ifdef _WIN32
+#ifdef OM_ENABLE_NET
 #include "OmBaseWin.h"
+#endif
+#else
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <thread>
+#include <cstdio>
 #endif
 
 /// \brief Network socket object
@@ -158,7 +167,13 @@ class OmConnect
 
     Om_downloadCb       _req_download_cb;
 
+#ifdef _WIN32
     bool                _req_abort;
+#else
+    std::atomic<bool>   _req_abort;
+
+    std::atomic<bool>   _perform_active;
+#endif
 
     int64_t             _req_max_rate;
 
@@ -168,13 +183,17 @@ class OmConnect
 
     uint64_t            _get_data_cap;
 
-    void*               _get_file_hnd;
+    void*               _get_file_hnd;  //< HANDLE on Win32, FILE* on POSIX
 
     bool                _get_file_own;
 
     uint32_t            _rate_accu;
 
+#ifdef _WIN32
     double              _rate_time;
+#else
+    std::chrono::steady_clock::time_point _rate_time;
+#endif
 
     int64_t             _progress_off;
 
@@ -184,23 +203,35 @@ class OmConnect
 
     double              _progress_bps;
 
+#ifdef _WIN32
     void*               _perform_hth;
 
     void*               _perform_hwo;
+#else
+    std::thread         _perform_th;
 
-#if defined(_WIN32) && defined(OM_ENABLE_NET)
+    std::mutex          _perform_mutex;
+#endif
+
+#ifdef OM_ENABLE_NET
+
+#ifdef _WIN32
     static DWORD WINAPI _perform_run_fn(void*);
 
     static VOID WINAPI  _perform_end_fn(void*,uint8_t);
+#else
+    static void         _perform_run_fn(void*);
+
+    static void         _perform_end_fn(void*);
 #endif
 
     static size_t       _perform_write_mem_fn(char*, size_t, size_t, void*);
 
-#if defined(_WIN32) && defined(OM_ENABLE_NET)
     static size_t       _perform_write_fio_fn(char*, size_t, size_t, void*);
-#endif
 
     static int          _perform_progress_fn(void*, int64_t, int64_t, int64_t, int64_t);
+
+#endif // OM_ENABLE_NET
 };
 
 #endif // OMCONNECT_H

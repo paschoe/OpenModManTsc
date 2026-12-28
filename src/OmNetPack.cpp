@@ -16,6 +16,11 @@
 */
 #include "OmBaseApp.h"
 
+#ifndef _WIN32
+#include <chrono>
+#include <thread>
+#endif
+
 #include "OmXmlConf.h"
 
 #include "OmUtilStr.h"
@@ -452,7 +457,9 @@ bool OmNetPack::startDownload(Om_downloadCb download_cb, Om_resultCb result_cb, 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-#ifdef _WIN32
+///
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///
 bool OmNetPack::finalizeDownload()
 {
   if(this->_dnl_result != OM_RESULT_OK) {
@@ -473,6 +480,7 @@ bool OmNetPack::finalizeDownload()
     return false;
   }
 
+#ifdef _WIN32
   // wait to get handle to file to prevent concurrency with directory notification
   // thread and prevent useless multiple notifications to be sent
 
@@ -554,32 +562,84 @@ bool OmNetPack::finalizeDownload()
   }
 
   CloseHandle(hFile);
+#else
+  // POSIX: use path-based APIs (no exclusive handle available).
+  // The directory monitor uses inotify which does not lock files,
+  // so there is no handle acquisition loop needed.
+
+  #ifdef DEBUG
+  std::wcout << L"DEBUG => OmNetPack::finalizeDownload : Access File ("<< this->_dnl_temp << L")\n";
+  #endif // DEBUG
+
+  // check whether received data is a zip file
+  if(!Om_isFileZip(this->_dnl_temp, false)) { //< perform a full-check to ensure file is valid
+
+    Om_fileDelete(this->_dnl_temp);
+
+    this->_error(L"finalizeDownload", L"Received invalid data (it is not a Mod package file)");
+    this->_has_error = true;
+
+    return false;
+  }
+
+  // check for file size
+  if(Om_itemSize(this->_dnl_temp) != this->_size) {
+
+    Om_fileDelete(this->_dnl_temp);
+
+    this->_error(L"finalizeDownload", L"Downloaded file size mismatch the reference");
+    this->_has_error = true;
+
+    return false;
+  }
+
+  // compare checksum
+  bool checksum_ok = false;
+
+  if(this->_csum_is_md5) {
+    checksum_ok = Om_cmpMD5sum(this->_dnl_temp, this->_csum);
+  } else {
+    checksum_ok = Om_cmpXXHsum(this->_dnl_temp, this->_csum);
+  }
+
+  if(checksum_ok) {
+
+    int32_t result = Om_fileMove(this->_dnl_temp, this->_dnl_path);
+    if(result != 0) {
+      Om_fileDelete(this->_dnl_temp);
+      this->_error(L"finalizeDownload", Om_errRename(L"Download data", this->_dnl_temp, result));
+      this->_has_error = true;
+    }
+
+  } else {
+
+    Om_fileDelete(this->_dnl_temp);
+
+    this->_error(L"finalizeDownload", L"Downloaded file checksum mismatch the reference");
+    this->_has_error = true;
+  }
+#endif
 
   // We now wait until the Channel local Library updated so everything is
   // up to date for further operations, notably upgrade.
+#ifdef _WIN32
   attempt = 20;
   while(attempt--) {
     if(this->_ModChan->findModpack(this->iden(), true)) break; else Sleep(25);
   }
+#else
+  uint8_t attempt = 20;
+  while(attempt--) {
+    if(this->_ModChan->findModpack(this->iden(), true)) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+#endif
 
   if(!this->_has_error)
     this->_log(OM_LOG_OK, L"finalizeDownload", L"download successfully finalized");
 
   return !this->_has_error;
 }
-
-#else // _WIN32
-
-bool OmNetPack::finalizeDownload()
-{
-  // Download finalization requires Win32 file handle APIs and is not yet
-  // ported to POSIX. Networking itself is also unavailable (OmConnect stub).
-  this->_error(L"finalizeDownload", L"download finalization is not available on this platform");
-  this->_has_error = true;
-  return false;
-}
-
-#endif // _WIN32
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
@@ -629,7 +689,9 @@ void OmNetPack::_dnl_result_fn(void* ptr, OmResult result, uint64_t param)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-#ifdef _WIN32
+///
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+///
 OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
 {
   if(!this->_ModChan) {
@@ -668,7 +730,11 @@ OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
   // simulate slow progressing process
   for(size_t i = 0; i < 100; ++i) {
     OmNetPack::_sps_progress_fn(this, 100, i, 0);
+#ifdef _WIN32
     Sleep(25);
+#else
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+#endif
   }
   #endif //DEBUG
 
@@ -710,7 +776,13 @@ OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
   }
 
   // 2. remove and replace all references in Mod Presets
+#ifdef _WIN32
   OmModHub* ModHub = this->_ModChan->ModHub();
+#else
+  // On POSIX, ModHub() returns OmModHubBase*; the concrete object is always
+  // an OmModHub (compiled on both platforms), so the static_cast is safe.
+  OmModHub* ModHub = static_cast<OmModHub*>(this->_ModChan->ModHub());
+#endif
 
   // remove package references from existing batches
   for(size_t i = 0; i < ModHub->presetCount(); ++i) {
@@ -754,6 +826,7 @@ OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
     // store data since object will be deleted after library update
     OmWString mod_path(ModPack->sourcePath());
 
+#ifdef _WIN32
     if(this->_ModChan->upgdRename()) {
 
       // rename with .old extension
@@ -773,6 +846,18 @@ OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
         has_error = true;
       }
     }
+#else
+    // POSIX: Om_moveToTrash is not implemented; always rename with .old extension
+    {
+      OmWString mod_old(mod_path); mod_old.append(L".old");
+
+      int32_t result = Om_fileMove(mod_path, mod_old);
+      if(result != 0) {
+        this->_error(L"supersede", Om_errRename(L"replaced Mod archive", mod_path, result));
+        has_error = true;
+      }
+    }
+#endif
   }
 
   // as Mods are not downloaded sequentially and because dependencies are
@@ -838,19 +923,6 @@ OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
 
   return has_error ? OM_RESULT_ERROR : OM_RESULT_OK;
 }
-
-#else // _WIN32
-
-OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
-{
-  OM_UNUSED(progress_cb); OM_UNUSED(user_ptr);
-  // Supersede requires Win32-specific workflows (concrete OmModHub access,
-  // recycle bin operations) and is not yet ported to POSIX.
-  this->_error(L"supersede", L"supersede is not available on this platform");
-  return OM_RESULT_ABORT;
-}
-
-#endif // _WIN32
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
