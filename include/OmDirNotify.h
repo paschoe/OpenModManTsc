@@ -20,6 +20,8 @@
 #include "OmBase.h"
 #include "OmBaseWin.h"
 
+#include <mutex>
+
 /// \brief Directory monitoring class
 ///
 /// Class to provide directory changes monitoring
@@ -84,6 +86,10 @@ class OmDirNotify
 
     void*                 _user_ptr;
 
+    // Protects _notify_cb, _user_ptr, _added_queue, _modif_queue, and
+    // _access_check_hth from concurrent access by the changes thread,
+    // the access-check thread, and the thread-pool wait callback.
+    mutable std::mutex    _mutex;
 
     OmWStringArray        _added_queue;
 
@@ -94,6 +100,14 @@ class OmDirNotify
 
 
     void*                 _changes_hth;
+
+    // Signaled by the changes thread once the first ReadDirectoryChangesW
+    // has been issued, so startMonitor can block until monitoring is armed.
+    // This closes the startup race where a file created immediately after
+    // startMonitor returns would be missed entirely.
+    void*                 _ready_hev;
+
+    bool                  _start_failed;
 
     static DWORD WINAPI   _changes_run_fn(void*);
 
@@ -107,6 +121,10 @@ class OmDirNotify
     static DWORD WINAPI   _access_check_run_fn(void*);
 
     static VOID WINAPI    _access_check_end_fn(void*,uint8_t);
+
+    // Snapshot the callback under lock, then invoke without holding it
+    // so callbacks can safely call back into OmDirNotify.
+    void                  _dispatch(OmNotify notify, const OmWString& path);
 
 };
 
