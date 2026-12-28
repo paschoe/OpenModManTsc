@@ -29,6 +29,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -907,10 +908,164 @@ void testPackageSourceParsing()
     "OMM package archive entry count differs from directory source");
 }
 
+void writePackageArchive(const fs::path& path, const OmWString& root,
+  const std::vector<std::pair<OmWString, std::string>>& entries)
+{
+  OmArchive writer;
+  expect(writer.write(widePath(path), OM_METHOD_STORE, OM_LEVEL_NONE),
+    "OMM collision archive fixture creation failed");
+  for(const auto& entry : entries) {
+    const OmWString entryPath = Om_concatPaths(root, entry.first);
+    expect(writer.entryAdd(entry.second.data(), entry.second.size(), entryPath),
+      "OMM collision archive fixture entry creation failed");
+  }
+  expect(writer.close(), "OMM collision archive fixture finalization failed");
+}
+
+void writeBackupDefinition(const fs::path& path, const OmWString& identity,
+  const std::vector<OmWString>& entries)
+{
+  fs::create_directories(path / "root");
+  OmXmlConf xml(OM_XMAGIC_BCK);
+  xml.addChild(L"ident").setContent(identity);
+  xml.addChild(L"hash").setContent(Om_uint64ToStr(Om_getXXHash3(identity)));
+  xml.addChild(L"backup").setContent(L"root");
+  for(const OmWString& entry : entries)
+    xml.addChild(L"cpy").setContent(entry);
+  expect(xml.save(widePath(path / "ModBack.xml")),
+    "OMM collision Backup fixture creation failed");
+}
+
+bool directoryEmpty(const fs::path& path)
+{
+  return fs::is_empty(path);
+}
+
+void testPackageRejectsPayloadCollisions()
+{
+  TempDirectory temp;
+  const OmWString root = widePath(temp.path());
+  TestModChan chan(L"{test-channel-collision}", Om_concatPaths(root, L"target"), Om_concatPaths(root, L"backup"));
+
+  // Case variants can coexist as archive entries on every host filesystem.
+  const fs::path archivePath = temp.path("Collision_Pack v1.0.ozp");
+  writePackageArchive(archivePath, L"Collision_Pack v1.0", {
+    {L"Assets/Route/route.bin", "lower\n"},
+    {L"Assets/Route/ROUTE.BIN", "upper\n"}
+  });
+
+  OmModPack pack(&chan);
+  expect(!pack.parseSource(widePath(archivePath)),
+    "OMM package accepted case-variant archive payload paths");
+  expect(!pack.hasSource() && pack.sourceEntryCount() == 0,
+    "OMM package retained a rejected colliding source");
+  expect(pack.lastError().find(L"route.bin") != OmWString::npos &&
+    pack.lastError().find(L"ROUTE.BIN") != OmWString::npos,
+    "OMM payload collision error did not identify both original paths");
+
+#ifndef _WIN32
+  const fs::path srcDir = temp.path("Directory_Pack v1.0");
+  fs::create_directories(srcDir / "Assets" / "Route");
+  writeFile(srcDir / "Assets" / "Route" / "route.bin", "lower\n");
+  writeFile(srcDir / "Assets" / "Route" / "ROUTE.BIN", "upper\n");
+  expect(!pack.parseSource(widePath(srcDir)) && !pack.hasSource(),
+    "OMM package accepted case-variant directory payload paths");
+
+  const fs::path parseEntriesDir = temp.path("Entries_Pack v1.0");
+  fs::create_directories(parseEntriesDir / "Assets");
+  writeFile(parseEntriesDir / "Assets" / "data.bin", "lower\n");
+  writeFile(parseEntriesDir / "Assets" / "DATA.BIN", "upper\n");
+  expect(!pack.parseEntries(widePath(parseEntriesDir)) && !pack.hasSource(),
+    "OMM parseEntries accepted case-variant payload paths");
+#endif
+
+  // Exact paths remain valid and are not mistaken for collisions.
+  const fs::path validDir = temp.path("Valid_Pack v1.0");
+  fs::create_directories(validDir / "Assets");
+  writeFile(validDir / "Assets" / "route.bin", "valid\n");
+  OmModPack valid(&chan);
+  expect(valid.parseSource(widePath(validDir)) && valid.hasSource(),
+    "OMM package rejected a non-colliding payload");
+
+#ifndef _WIN32
+  const OmWString previousSourcePath = valid.sourcePath();
+  const size_t previousSourceEntries = valid.sourceEntryCount();
+  expect(!valid.parseEntries(widePath(parseEntriesDir)) && valid.hasSource() &&
+    valid.sourcePath() == previousSourcePath &&
+    valid.sourceEntryCount() == previousSourceEntries,
+    "OMM rejected parseEntries replacement damaged the previous Source");
+#endif
+
+  // Persisted Backup paths receive the same validation before restore.
+  const fs::path backupPath = temp.path("backup") / "Collision_Pack v1.0";
+  writeBackupDefinition(backupPath, L"Collision_Pack v1.0", {
+    L"Assets/Route/route.bin", L"Assets\\Route\\ROUTE.BIN"
+  });
+  OmModPack backup;
+  expect(!backup.parseBackup(widePath(backupPath)) && !backup.hasBackup() &&
+    backup.backupEntryCount() == 0,
+    "OMM package accepted colliding persisted Backup paths");
+  expect(backup.lastError().find(L"route.bin") != OmWString::npos &&
+    backup.lastError().find(L"ROUTE.BIN") != OmWString::npos,
+    "OMM Backup collision error did not identify both original paths");
+
+  const fs::path validBackupPath = temp.path("backup") / "Valid_Pack v1.0";
+  writeBackupDefinition(validBackupPath, L"Valid_Pack v1.0", {
+    L"Assets/route.bin", L"Assets/route.bin"
+  });
+  OmModPack validBackup;
+  expect(validBackup.parseBackup(widePath(validBackupPath)) && validBackup.hasBackup(),
+    "OMM package rejected exact duplicate Backup paths");
+
+  // Identity mismatch after parsing must not retain partial Source or Backup data.
+  const fs::path mismatchBackupPath = temp.path("backup") / "Other_Pack v1.0";
+  writeBackupDefinition(mismatchBackupPath, L"Other_Pack v1.0", {L"Assets/other.bin"});
+  OmModPack mismatch;
+  expect(mismatch.parseBackup(widePath(mismatchBackupPath)) && mismatch.hasBackup(),
+    "OMM package rejected the identity-mismatch Backup fixture");
+  expect(!mismatch.parseSource(widePath(validDir)) && !mismatch.hasSource() &&
+    mismatch.sourceEntryCount() == 0 && mismatch.hasBackup(),
+    "OMM package retained partial Source data after an identity mismatch");
+
+  OmModPack reverseMismatch;
+  expect(reverseMismatch.parseSource(widePath(validDir)) && reverseMismatch.hasSource(),
+    "OMM package rejected the reverse identity-mismatch Source fixture");
+  expect(!reverseMismatch.parseBackup(widePath(mismatchBackupPath)) && !reverseMismatch.hasBackup() &&
+    reverseMismatch.backupEntryCount() == 0 && reverseMismatch.hasSource(),
+    "OMM package retained partial Backup data after an identity mismatch");
+}
+
 void testPackageBackupRestoreRoundtrip()
 {
   TempDirectory temp;
   const OmWString root = widePath(temp.path());
+
+  // A reloaded directory Backup keeps an absolute payload root unchanged.
+  {
+    const fs::path targetDir = temp.path("absolute-root-target");
+    const fs::path backupDir = temp.path("absolute-root-backup") / "Absolute_Pack v1.0";
+    const fs::path payloadDir = temp.path("absolute-payload");
+    fs::create_directories(targetDir / "Assets");
+    fs::create_directories(backupDir);
+    fs::create_directories(payloadDir / "Assets");
+    writeFile(targetDir / "Assets" / "route.bin", "MODDED\n");
+    writeFile(payloadDir / "Assets" / "route.bin", "ORIGINAL\n");
+
+    OmXmlConf xml(OM_XMAGIC_BCK);
+    xml.addChild(L"ident").setContent(L"Absolute_Pack v1.0");
+    xml.addChild(L"hash").setContent(Om_uint64ToStr(Om_getXXHash3(L"Absolute_Pack v1.0")));
+    xml.addChild(L"backup").setContent(widePath(payloadDir));
+    xml.addChild(L"cpy").setContent(L"Assets/route.bin");
+    expect(xml.save(widePath(backupDir / "ModBack.xml")),
+      "OMM absolute Backup root fixture creation failed");
+
+    TestModChan chan(L"{test-channel-absolute-root}", widePath(targetDir), widePath(backupDir));
+    OmModPack pack(&chan);
+    expect(pack.parseBackup(widePath(backupDir)), "OMM absolute Backup root parsing failed");
+    expect(pack.restoreData() == OM_RESULT_OK, "OMM absolute Backup root restore failed");
+    expect(readFile(targetDir / "Assets" / "route.bin") == "ORIGINAL\n",
+      "OMM absolute Backup root was incorrectly made relative to its definition");
+  }
 
   // Target installation with a pre-existing file the mod will overwrite
   const fs::path targetDir = temp.path("target");
@@ -1120,23 +1275,31 @@ void testBackupRejectsMalformedHash()
   expect(pack2.iden() == L"Route_Pack v1.2", "OMM package backup identity changed");
 }
 
-#ifndef _WIN32
-/// \brief Concrete OmModChan fixture — POSIX only.
+/// \brief Concrete OmModChan fixture.
 ///
 /// Exercises the real OmModChan (not the TestModChan stub) against
 /// temporary directories: XML open, default Library/Backup creation,
 /// library scanning, synchronous install, and restore.
+void openDeferredHub(OmModHub* hub, const fs::path& hubHome)
+{
+  const fs::path hubXmlPath = hubHome / "hub.omx";
+  OmXmlConf xml(OM_XMAGIC_HUB);
+  xml.addChild(L"uuid").setContent(L"{test-channel-hub}");
+  xml.addChild(L"title").setContent(L"Test Channel Hub");
+  expect(xml.save(widePath(hubXmlPath)), "OMM deferred Hub XML fixture creation failed");
+  expect(hub->open(widePath(hubXmlPath), true), "OMM deferred Hub open failed");
+}
+
 void testConcreteChannelRoundtrip()
 {
   TempDirectory temp;
-  const OmWString root = widePath(temp.path());
 
   // Hub home directory (parent of the channel definition)
   const fs::path hubHome = temp.path("hub");
   fs::create_directories(hubHome);
 
-  TestModHub hub;
-  hub.setHome(widePath(hubHome));
+  OmModHub hub(nullptr);
+  openDeferredHub(&hub, hubHome);
 
   // Target installation directory with a pre-existing file
   const fs::path targetDir = temp.path("target");
@@ -1207,6 +1370,14 @@ void testConcreteChannelRoundtrip()
   expect(pack->hasBackup(), "OMM concrete channel package has no backup after install");
   expect(chan.hasBackupData(), "OMM concrete channel hasBackupData returned false after install");
 
+  // Reload must retain every Backup listing category on both platforms.
+  chan.reloadModLibrary();
+  pack = chan.findModpack(L"Route_Pack v1.2");
+  expect(pack != nullptr && pack->hasBackup() && pack->hasSource(),
+    "OMM concrete channel reload did not rediscover the directory Backup and Source");
+  selection.clear();
+  selection.push_back(pack);
+
   // Synchronous restore via execModOps (same call toggles install/restore)
   const OmResult restoreResult = chan.execModOps(selection);
   expect(restoreResult == OM_RESULT_OK, "OMM concrete channel execModOps restore failed");
@@ -1222,7 +1393,215 @@ void testConcreteChannelRoundtrip()
   expect(chan.modpackCount() == 0, "OMM concrete channel retained modpacks after close");
 }
 
-/// \brief Verify POSIX explicit-failure stubs for unported async/network ops.
+void testConcreteChannelRejectsCollisions()
+{
+  TempDirectory temp;
+  const fs::path hubHome = temp.path("hub");
+  fs::create_directories(hubHome);
+  const fs::path targetDir = temp.path("target");
+  fs::create_directories(targetDir / "Assets");
+  writeFile(targetDir / "Assets" / "shared.bin", "ORIGINAL\n");
+
+  struct ChannelContext
+  {
+    std::unique_ptr<OmModHub> hub;
+    std::unique_ptr<OmModChan> chan;
+  };
+
+  unsigned scenario = 0;
+  auto openChannel = [&](const fs::path& library, const fs::path& backup) {
+    const fs::path chanDir = hubHome / ("CollisionChannel" + std::to_string(scenario++));
+    fs::create_directories(chanDir);
+    fs::create_directories(library);
+    fs::create_directories(backup);
+    const fs::path chanXmlPath = chanDir / "channel.omx";
+    OmXmlConf xml(OM_XMAGIC_CHN);
+    xml.addChild(L"uuid").setContent(L"{test-channel-collisions}");
+    xml.addChild(L"title").setContent(L"Collision Channel");
+    xml.addChild(L"install").setContent(widePath(targetDir));
+    xml.addChild(L"library").setContent(widePath(library));
+    xml.addChild(L"backup").setContent(widePath(backup));
+    OmXmlNode comp = xml.addChild(L"backup_comp");
+    comp.setAttr(L"method", -1);
+    comp.setAttr(L"level", -1);
+    expect(xml.save(widePath(chanXmlPath)), "OMM collision channel XML fixture creation failed");
+
+    std::unique_ptr<ChannelContext> context(new ChannelContext());
+    context->hub.reset(new OmModHub(nullptr));
+    openDeferredHub(context->hub.get(), hubHome);
+    context->chan.reset(new OmModChan(context->hub.get()));
+    expect(context->chan->open(widePath(chanXmlPath)), "OMM collision channel open failed");
+    return context;
+  };
+
+  // Cross-package payload collision: reject before Backup or target mutation.
+  const fs::path payloadLibrary = temp.path("payload-library");
+  const fs::path payloadBackup = temp.path("payload-backup");
+  fs::create_directories(payloadLibrary);
+  writePackageArchive(payloadLibrary / "First_Pack v1.0.ozp", L"First_Pack v1.0", {
+    {L"Assets/case.bin", "first\n"}
+  });
+  writePackageArchive(payloadLibrary / "Second_Pack v1.0.zip", L"Second_Pack v1.0", {
+    {L"Assets/CASE.BIN", "second\n"}
+  });
+  std::unique_ptr<ChannelContext> payloadContext = openChannel(payloadLibrary, temp.path("payload-backup"));
+  OmModChan* payloadChan = payloadContext->chan.get();
+  OmModPack* first = payloadChan->findModpack(L"First_Pack v1.0");
+  OmModPack* second = payloadChan->findModpack(L"Second_Pack v1.0");
+  expect(first != nullptr && second != nullptr,
+    "OMM Channel did not load both ZIP and OZP cross-package fixtures");
+  OmPModPackArray selection = {first, second, first};
+#ifdef _WIN32
+  std::vector<OmResult> callbackResults;
+  auto resultCb = [](void* user, OmResult result, uint64_t) {
+    static_cast<std::vector<OmResult>*>(user)->push_back(result);
+  };
+  payloadChan->queueModOps(selection, nullptr, nullptr, resultCb, nullptr, &callbackResults);
+  expect(callbackResults.size() == selection.size() &&
+    std::all_of(callbackResults.begin(), callbackResults.end(),
+      [](OmResult result) { return result == OM_RESULT_ERROR; }) &&
+    payloadChan->modOpsQueueSize() == 0,
+    "OMM Windows queueModOps did not reject a payload collision before queueing");
+#endif
+  expect(payloadChan->execModOps(selection) == OM_RESULT_ERROR,
+    "OMM Channel executed a selection with cross-package path collisions");
+  expect(!first->hasBackup() && !second->hasBackup() && directoryEmpty(payloadBackup),
+    "OMM Channel created Backup data before rejecting cross-package collisions");
+  expect(!fs::exists(targetDir / "Assets" / "case.bin") &&
+    !fs::exists(targetDir / "Assets" / "CASE.BIN"),
+    "OMM Channel created a colliding target file before rejection");
+  expect(readFile(targetDir / "Assets" / "shared.bin") == "ORIGINAL\n",
+    "OMM Channel disturbed an unrelated target file");
+  expect(payloadChan->lastError().find(L"case.bin") != OmWString::npos &&
+    payloadChan->lastError().find(L"CASE.BIN") != OmWString::npos,
+    "OMM cross-package collision error did not identify both original paths");
+  OmPModPackArray nullSelection = {first, nullptr, second};
+  std::vector<uint64_t> callbackPackages;
+  auto packageResultCb = [](void* user, OmResult result, uint64_t param) {
+    expect(result == OM_RESULT_ERROR, "OMM validation callback returned the wrong result");
+    static_cast<std::vector<uint64_t>*>(user)->push_back(param);
+  };
+  expect(payloadChan->execModOps(nullSelection, nullptr, nullptr, packageResultCb, &callbackPackages) == OM_RESULT_ERROR,
+    "OMM Channel accepted a null Package selection");
+  expect(callbackPackages.size() == 2 &&
+    callbackPackages[0] == reinterpret_cast<uint64_t>(first) &&
+    callbackPackages[1] == reinterpret_cast<uint64_t>(second),
+    "OMM validation callback received a null or unexpected Package pointer");
+  payloadContext.reset();
+
+  // Filename collisions are preflighted without copying either source.
+  const fs::path nameLibrary = temp.path("name-library");
+  const fs::path nameIncoming = temp.path("name-incoming");
+  const fs::path firstNameSource = nameIncoming / "first" / "package.ozp";
+  const fs::path secondNameSource = nameIncoming / "second" / "package.ozp";
+  fs::create_directories(firstNameSource.parent_path());
+  fs::create_directories(secondNameSource.parent_path());
+  std::unique_ptr<ChannelContext> nameContext = openChannel(nameLibrary, temp.path("name-backup"));
+  OmModChan* nameChan = nameContext->chan.get();
+  writePackageArchive(firstNameSource, L"Case_Pack v1.0", {
+    {L"Assets/case.bin", "first\n"}
+  });
+  writePackageArchive(secondNameSource, L"case_pack V1.0", {
+    {L"Assets/other.bin", "second\n"}
+  });
+  // Supply distinct original destination spellings without requiring a
+  // case-sensitive host filesystem to store case-variant filenames.
+  const OmWStringArray nameFiles = {
+    Om_concatPaths(widePath(firstNameSource.parent_path()), L"Case_Pack v1.0.ozp"),
+    Om_concatPaths(widePath(secondNameSource.parent_path()), L"case_pack V1.0.ozp")
+  };
+  expect(nameChan->addToLibrary(nameFiles) == OM_RESULT_ERROR && directoryEmpty(nameLibrary),
+    "OMM Channel copied files before rejecting filename collisions");
+  expect(nameChan->lastError().find(L"Case_Pack v1.0.ozp") != OmWString::npos &&
+    nameChan->lastError().find(L"case_pack V1.0.ozp") != OmWString::npos,
+    "OMM filename collision error did not identify both original names");
+  nameContext.reset();
+
+  // Import preflights every source and destination before creating output.
+  const fs::path importLibrary = temp.path("import-library");
+  const fs::path importSources = temp.path("import-sources");
+  const fs::path validSource = importSources / "Valid Pack v1.0";
+  const fs::path secondValidSource = importSources / "Valid_Pack v1.0";
+  fs::create_directories(validSource / "Assets");
+  fs::create_directories(secondValidSource / "Assets");
+  writeFile(validSource / "Assets" / "valid.bin", "valid\n");
+  writeFile(secondValidSource / "Assets" / "other.bin", "other\n");
+  std::unique_ptr<ChannelContext> importContext = openChannel(importLibrary, temp.path("import-backup"));
+  OmModChan* importChan = importContext->chan.get();
+
+  // Distinct physical directory names normalize to the same import filename:
+  // underscores become display spaces, then spaces become destination underscores.
+  OmModPack firstImport(importChan);
+  OmModPack secondImport(importChan);
+  expect(firstImport.parseSource(widePath(validSource)) &&
+    secondImport.parseSource(widePath(secondValidSource)),
+    "OMM import destination fixture sources did not parse");
+  expect(firstImport.name() == L"Valid Pack" && secondImport.name() == L"Valid Pack" &&
+    firstImport.version() == secondImport.version(),
+    "OMM import destination fixture identities changed");
+  OmWString firstDestinationKey;
+  OmWString secondDestinationKey;
+  const OmWString firstDestination = Om_concatPaths(importChan->libraryPath(),
+    Om_spacesToUnderscores(firstImport.name()) + L"_v" + firstImport.version().asString() + L".ozp");
+  const OmWString secondDestination = Om_concatPaths(importChan->libraryPath(),
+    Om_spacesToUnderscores(secondImport.name()) + L"_v" + secondImport.version().asString() + L".ozp");
+  expect(firstDestination == secondDestination &&
+    Om_pathCollisionKey(&firstDestinationKey, Om_getFilePart(firstDestination)) &&
+    Om_pathCollisionKey(&secondDestinationKey, Om_getFilePart(secondDestination)) &&
+    firstDestinationKey == secondDestinationKey,
+    "OMM import destination fixture does not exercise a filename collision");
+
+  const OmWStringArray importPaths = {widePath(validSource), widePath(secondValidSource)};
+  expect(importChan->importToLibrary(importPaths) == OM_RESULT_ERROR && directoryEmpty(importLibrary),
+    "OMM Channel created an import before rejecting destination-name collisions");
+  importContext.reset();
+
+#ifndef _WIN32
+  // A colliding payload in any source also prevents the whole import batch.
+  const fs::path payloadImportLibrary = temp.path("payload-import-library");
+  const fs::path payloadImportSources = temp.path("payload-import-sources");
+  const fs::path payloadValidSource = payloadImportSources / "Valid_Pack v1.0";
+  const fs::path collidingSource = payloadImportSources / "Collision_Pack v1.0";
+  fs::create_directories(payloadValidSource / "Assets");
+  fs::create_directories(collidingSource / "Assets");
+  writeFile(payloadValidSource / "Assets" / "valid.bin", "valid\n");
+  writeFile(collidingSource / "Assets" / "case.bin", "lower\n");
+  writeFile(collidingSource / "Assets" / "CASE.BIN", "upper\n");
+  std::unique_ptr<ChannelContext> payloadImportContext = openChannel(payloadImportLibrary, temp.path("payload-import-backup"));
+  OmModChan* payloadImportChan = payloadImportContext->chan.get();
+  const OmWStringArray payloadImportPaths = {widePath(payloadValidSource), widePath(collidingSource)};
+  expect(payloadImportChan->importToLibrary(payloadImportPaths) == OM_RESULT_ERROR && directoryEmpty(payloadImportLibrary),
+    "OMM Channel created a partial import before rejecting a colliding source");
+  payloadImportContext.reset();
+#endif
+
+  // Exact original paths in two Packages remain an intended OMM overlap.
+  const fs::path overlapLibrary = temp.path("overlap-library");
+  const fs::path overlapBackup = temp.path("overlap-backup");
+  fs::create_directories(overlapLibrary);
+  writePackageArchive(overlapLibrary / "First_Pack v1.0.ozp", L"First_Pack v1.0", {
+    {L"Assets/shared.bin", "first\n"}
+  });
+  writePackageArchive(overlapLibrary / "Second_Pack v1.0.zip", L"Second_Pack v1.0", {
+    {L"Assets/shared.bin", "second\n"}
+  });
+  std::unique_ptr<ChannelContext> overlapContext = openChannel(overlapLibrary, overlapBackup);
+  OmModChan* overlapChan = overlapContext->chan.get();
+  first = overlapChan->findModpack(L"First_Pack v1.0");
+  second = overlapChan->findModpack(L"Second_Pack v1.0");
+  expect(first != nullptr && second != nullptr,
+    "OMM Channel did not load the exact-overlap fixture");
+  selection = {first, second};
+  expect(overlapChan->execModOps(selection) == OM_RESULT_OK,
+    "OMM Channel rejected an exact-path overlap");
+  expect(first->hasBackup() && second->hasBackup(),
+    "OMM exact-path overlap did not preserve sequential Backup behavior");
+  expect(readFile(targetDir / "Assets" / "shared.bin") == "second\n",
+    "OMM exact-path overlap did not retain sequential install behavior");
+  overlapContext.reset();
+}
+
+#ifndef _WIN32
 void testConcreteChannelUnsupportedOps()
 {
   TempDirectory temp;
@@ -1947,6 +2326,7 @@ int main()
     {"OMM path collision detection", testPathCollisionDetection},
     {"OMM legacy XML roundtrip", testLegacyXmlRoundtrip},
     {"OMM package source parsing", testPackageSourceParsing},
+    {"OMM package rejects payload collisions", testPackageRejectsPayloadCollisions},
     {"OMM package backup/restore roundtrip", testPackageBackupRestoreRoundtrip},
     {"OMM preset setup lists", testPresetSetupLists},
     {"OMM preset repair drops ghost references", testPresetRepairDropsGhostReferences},
@@ -1955,8 +2335,9 @@ int main()
     {"OMM image codec roundtrip", testImageCodecRoundtrip},
     {"OMM repository roundtrip", testRepositoryRoundtrip},
 #endif
-#ifndef _WIN32
     {"OMM concrete channel roundtrip", testConcreteChannelRoundtrip},
+    {"OMM concrete channel rejects collisions", testConcreteChannelRejectsCollisions},
+#ifndef _WIN32
     {"OMM concrete channel unsupported ops", testConcreteChannelUnsupportedOps},
     {"OMM concrete hub roundtrip", testConcreteHubRoundtrip},
     {"OMM concrete ModMan roundtrip", testConcreteModManRoundtrip}

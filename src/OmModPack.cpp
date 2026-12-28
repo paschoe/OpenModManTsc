@@ -25,7 +25,10 @@
 #include "OmUtilHsh.h"
 #include "OmUtilPkg.h"
 #include "OmUtilB64.h"
+#include "OmUtilPort.h"
 #include <ctime>
+#include <filesystem>
+#include <map>
 #ifndef _WIN32
 #include <chrono>
 #include <thread>
@@ -42,6 +45,51 @@
 #define SAVEAS_THUMBN_NAME      L"thumbnail.png"
 #define SAVEAS_README_NAME      L"readme.md"
 #define SAVEAS_MODDEF_NAME      L"modpack.xml"
+
+namespace
+{
+bool validateEntryCollisions(const OmModEntryArray& entries, OmPathCollision* collision, OmWString* invalidPath)
+{
+  collision->first.clear();
+  collision->second.clear();
+  invalidPath->clear();
+
+  std::map<OmWString, OmWString> pathsByKey;
+
+  for(size_t i = 0; i < entries.size(); ++i) {
+    OmWString key;
+    if(!Om_pathCollisionKey(&key, entries[i].path)) {
+      *invalidPath = entries[i].path;
+      return false;
+    }
+
+    const auto inserted = pathsByKey.emplace(key, entries[i].path);
+    if(!inserted.second && inserted.first->second != entries[i].path) {
+      collision->first = inserted.first->second;
+      collision->second = entries[i].path;
+      return false;
+    }
+  }
+
+  return true;
+}
+
+OmWString collisionError(const OmPathCollision& collision)
+{
+  return L"ambiguous path collision between \"" + collision.first + L"\" and \"" + collision.second + L"\"";
+}
+
+OmWString entryCollisionError(const OmWString& kind, const OmModEntryArray& entries)
+{
+  OmPathCollision collision;
+  OmWString invalidPath;
+  if(validateEntryCollisions(entries, &collision, &invalidPath))
+    return OmWString();
+  if(!invalidPath.empty())
+    return L"invalid UTF-16 in " + kind + L" path \"" + invalidPath + L"\"";
+  return collisionError(collision);
+}
+}
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
@@ -523,12 +571,20 @@ bool OmModPack::parseSource(const OmWString& path)
     return false;
   }
 
+  const OmWString collisionError = entryCollisionError(L"Package payload", this->_src_entry);
+  if(!collisionError.empty()) {
+    this->clearSource();
+    this->_error(L"parseSource", collisionError);
+    return false;
+  }
+
   uint64_t src_hash = Om_getXXHash3(Om_getFilePart(path));
 
   // ultimately check against already parsed data from the Source
   if(this->_has_bck) {
 
     if(src_hash != this->_hash || this->_iden != src_iden) {
+      this->clearSource();
       this->_error(L"parseSource", L"parsed Source mismatch already parsed Backup \""+path+L"\"");
       return false;
     }
@@ -587,18 +643,20 @@ void OmModPack::clearEntries()
 ///
 bool OmModPack::parseEntries(const OmWString& path)
 {
-  if(Om_isDir(path)) {
+  if(!Om_isDir(path))
+    return false;
 
-    // clear files entries
-    this->_src_entry.clear();
+  OmModEntryArray entries;
+  OmModPack::_src_parse_dir(&entries, path, L"");
 
-    // Parse directory
-    OmModPack::_src_parse_dir(&this->_src_entry, path, L"");
-
-  } else {
-
+  const OmWString collisionError = entryCollisionError(L"Package payload", entries);
+  if(!collisionError.empty()) {
+    this->_error(L"parseEntries", collisionError);
     return false;
   }
+
+  // A rejected replacement must leave the previous editable Source intact.
+  this->_src_entry.swap(entries);
 
   // Update entries related parameters
   this->_src_isdir = true;
@@ -1071,11 +1129,18 @@ bool OmModPack::parseBackup(const OmWString& path)
     return false;
   }
 
+  const OmWString collisionError = entryCollisionError(L"Backup payload", this->_bck_entry);
+  if(!collisionError.empty()) {
+    this->clearBackup();
+    this->_error(L"parseBackup", collisionError);
+    return false;
+  }
+
   // ultimately check against already parsed data from the Source
   if(this->_has_src) {
 
     if(bck_hash != this->_hash || this->_iden != bck_iden) {
-
+      this->clearBackup();
       this->_error(L"parseBackup", L"parsed Backup mismatch already parsed Source \""+path+L"\"");
       return false;
     }
@@ -1097,7 +1162,10 @@ bool OmModPack::parseBackup(const OmWString& path)
 
   this->_bck_isdir = isdir;
 
-  //this->_bck_home = Om_getDirPart(path);
+  // Directory Backups persist a root relative to their definition directory.
+  // ZIP entries instead address their payload root inside the archive.
+  if(this->_bck_isdir && !OmPort::toPath(bck_root).is_absolute())
+    bck_root = Om_concatPaths(path, bck_root);
 
   this->_bck_root = bck_root;
 
@@ -1231,6 +1299,17 @@ OmResult OmModPack::makeBackup(Om_progressCb progress_cb, void* user_ptr)
     this->_op_backup = false;
     return OM_RESULT_ABORT;
   }
+
+  const OmWString validationError = entryCollisionError(L"Package payload", this->_src_entry);
+  if(!validationError.empty()) {
+    this->_error(L"makeBackup", validationError);
+    this->_op_backup = false;
+    return OM_RESULT_ERROR;
+  }
+
+  // A retry after a failed attempt must not append duplicate Backup entries.
+  this->_bck_entry.clear();
+  this->_bck_overlap.clear();
 
   // start backup operation
   this->_op_backup = true;
@@ -1501,6 +1580,13 @@ OmResult OmModPack::restoreData(Om_progressCb progress_cb, void* user_ptr, bool 
     return OM_RESULT_ABORT;
   }
 
+  const OmWString validationError = entryCollisionError(L"Backup payload", this->_bck_entry);
+  if(!validationError.empty()) {
+    this->_error(L"restoreData", validationError);
+    this->_op_restore = false;
+    return OM_RESULT_ERROR;
+  }
+
   // start restore operation
   this->_op_restore = true;
 
@@ -1700,6 +1786,13 @@ OmResult OmModPack::applySource(Om_progressCb progress_cb, void* user_ptr)
     return OM_RESULT_ABORT;
   }
 
+  const OmWString validationError = entryCollisionError(L"Package payload", this->_src_entry);
+  if(!validationError.empty()) {
+    this->_error(L"applySource", validationError);
+    this->_op_apply = false;
+    return OM_RESULT_ERROR;
+  }
+
   // start install operation
   this->_op_apply = true;
 
@@ -1862,6 +1955,12 @@ OmResult OmModPack::discardBackup()
 ///
 OmResult OmModPack::saveAs(const OmWString& path, int32_t method, int32_t level, Om_progressCb progress_cb, Om_progressCb compress_cb, void* user_ptr)
 {
+  const OmWString validationError = entryCollisionError(L"Package payload", this->_src_entry);
+  if(!validationError.empty()) {
+    this->_error(L"saveAs", validationError);
+    return OM_RESULT_ERROR;
+  }
+
   // initialize local timer
   clock_t time = clock();
 

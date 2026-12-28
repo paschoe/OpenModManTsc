@@ -16,6 +16,8 @@
 */
 #include <algorithm>            //< std::find
 #include <cwctype>             //< towupper
+#include <map>                 //< std::map
+#include <memory>              //< std::unique_ptr
 
 #include "OmBaseApp.h"
 
@@ -39,6 +41,86 @@
 
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmModChan.h"
+
+namespace
+{
+void appendDirectoryPaths(OmWStringArray* paths, const OmWString& directoryPath,
+  const OmWString& fileExtension, bool directories, bool hidden)
+{
+  OmWStringArray matches;
+  Om_lsFileFiltered(&matches, directoryPath, L"*.zip", true, hidden);
+  paths->insert(paths->end(), matches.begin(), matches.end());
+  matches.clear();
+  Om_lsFileFiltered(&matches, directoryPath, L"*." + fileExtension, true, hidden);
+  paths->insert(paths->end(), matches.begin(), matches.end());
+  if(directories) {
+    matches.clear();
+    Om_lsDir(&matches, directoryPath, true, hidden);
+    paths->insert(paths->end(), matches.begin(), matches.end());
+  }
+}
+
+OmWString validatePackageFilenames(const OmWStringArray& paths)
+{
+  std::map<OmWString, OmWString> namesByKey;
+
+  for(size_t i = 0; i < paths.size(); ++i) {
+    const OmWString filename = Om_getFilePart(paths[i]);
+    OmWString key;
+    if(!Om_pathCollisionKey(&key, filename))
+      return L"invalid UTF-16 in Package filename \"" + filename + L"\"";
+
+    const auto inserted = namesByKey.emplace(key, filename);
+    if(!inserted.second && inserted.first->second != filename)
+      return L"ambiguous path collision between \"" + inserted.first->second + L"\" and \"" + filename + L"\"";
+  }
+
+  return OmWString();
+}
+
+OmWString validatePackageSelection(const OmPModPackArray& selection)
+{
+  std::map<OmWString, OmWString> pathsByKey;
+  std::vector<const OmModPack*> validated;
+
+  for(size_t i = 0; i < selection.size(); ++i) {
+    const OmModPack* ModPack = selection[i];
+    if(!ModPack)
+      return L"invalid null Package in Mod-Operations selection";
+    if(Om_arrayContain(validated, ModPack))
+      continue;
+    validated.push_back(ModPack);
+
+    // _modops_run_fn restores installed Packages and installs all others.
+    const bool restore = ModPack->hasBackup();
+    const size_t count = restore ? ModPack->backupEntryCount() : ModPack->sourceEntryCount();
+    const OmWString kind = restore ? L"Backup payload" : L"Package payload";
+    for(size_t j = 0; j < count; ++j) {
+      const OmWString& path = restore ? ModPack->getBackupEntry(j).path : ModPack->getSourceEntry(j).path;
+      OmWString key;
+      if(!Om_pathCollisionKey(&key, path))
+        return L"invalid UTF-16 in " + kind + L" path \"" + path + L"\"";
+
+      const auto inserted = pathsByKey.emplace(key, path);
+      if(!inserted.second && inserted.first->second != path)
+        return L"ambiguous path collision between \"" + inserted.first->second + L"\" and \"" + path + L"\"";
+    }
+  }
+
+  return OmWString();
+}
+
+OmWString importedPackageFilename(const OmModPack* ModPack)
+{
+  OmWString filename = Om_spacesToUnderscores(ModPack->name());
+  if(ModPack->version().valid()) {
+    filename += L"_v";
+    filename += ModPack->version().asString();
+  }
+  filename += L"." OM_PKG_FILE_EXT;
+  return filename;
+}
+}
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
@@ -899,6 +981,25 @@ void OmModChan::_monitor_notify_fn(void* ptr, OmNotify notify, uint64_t param)
         // forward alternation notification
         fw_notify = OM_NOTIFY_ALTERED;
       } else {
+        // Refuse a live-created filename that collides with an existing
+        // Package under the portable collision key, as reload does.
+        bool collision = false;
+        for(size_t p = 0; p < self->_modpack_list.size(); ++p) {
+          const OmWString existing = Om_getFilePart(self->_modpack_list[p]->sourcePath());
+          OmWString existingKey, newKey;
+          if(!Om_pathCollisionKey(&existingKey, existing) ||
+             !Om_pathCollisionKey(&newKey, Om_getFilePart(mod_path))) {
+            collision = true; break;
+          }
+          if(existingKey == newKey && existing != Om_getFilePart(mod_path)) {
+            collision = true; break;
+          }
+        }
+        if(collision) {
+          self->_error(L"_monitor_notify_fn",
+            L"ambiguous path collision for live-created Package \"" + Om_getFilePart(mod_path) + L"\"");
+          return;
+        }
         // no Backup found for this Mod Source, adding new
         ModPack = new OmModPack(self);
         if(ModPack->parseSource(mod_path)) {
@@ -1021,14 +1122,7 @@ void OmModChan::clearModLibrary()
 ///
 void OmModChan::reloadModLibrary()
 {
-  // clear current library
-  if(!this->_modpack_list.empty()) {
-
-    for(size_t i = 0; i < this->_modpack_list.size(); ++i)
-      delete this->_modpack_list[i];
-
-    this->_modpack_list.clear();
-  }
+  this->_lasterr.clear();
 
   if(!this->accessesLibrary(OM_ACCESS_DIR_READ)) { // check for read access
     #ifdef DEBUG
@@ -1037,12 +1131,23 @@ void OmModChan::reloadModLibrary()
     return;
   }
 
+  // Validate Library names before loading Backups or changing the library.
+  OmWStringArray sources;
+  appendDirectoryPaths(&sources, this->_library_path, OM_PKG_FILE_EXT, this->_library_devmode, this->_library_showhidden);
+
+  const OmWString validationError = validatePackageFilenames(sources);
+  if(!validationError.empty()) {
+    this->_error(L"reloadModLibrary", validationError);
+    return;
+  }
+
+  // clear current library
+  this->clearModLibrary();
+
   OmWStringArray paths;
 
   // get Backup directory content
-  Om_lsFileFiltered(&paths, this->_backup_path, L"*.zip", true, true);
-  Om_lsFileFiltered(&paths, this->_backup_path, L"*." OM_BCK_FILE_EXT, true, true);
-  Om_lsDir(&paths, this->_backup_path, true, true);
+  appendDirectoryPaths(&paths, this->_backup_path, OM_BCK_FILE_EXT, true, true);
 
   // add all available and valid Backups
   for(size_t i = 0; i < paths.size(); ++i) {
@@ -1057,12 +1162,7 @@ void OmModChan::reloadModLibrary()
 
   }
 
-  // get Library directory content
-  paths.clear();
-  Om_lsFileFiltered(&paths, this->_library_path, L"*.zip", true, this->_library_showhidden);
-  Om_lsFileFiltered(&paths, this->_library_path, L"*." OM_PKG_FILE_EXT, true, this->_library_showhidden);
-  if(this->_library_devmode)
-    Om_lsDir(&paths, this->_library_path, true, this->_library_showhidden);
+  paths = sources;
 
   // Link Sources to matching Backup, or add new Sources
   for(size_t i = 0; i < paths.size(); ++i) {
@@ -1214,6 +1314,27 @@ OmResult OmModChan::addToLibrary(const OmWStringArray& files, Om_progressCb prog
     if(Om_extensionMatches(files[i], OM_PKG_FILE_EXT) || Om_extensionMatches(files[i], L"zip"))
       src_path.push_back(files[i]);
 
+  OmWString validationError = validatePackageFilenames(src_path);
+  if(!validationError.empty()) {
+    this->_error(L"addToLibrary", validationError);
+    return OM_RESULT_ERROR;
+  }
+
+  OmWStringArray installed;
+  appendDirectoryPaths(&installed, this->_library_path, OM_PKG_FILE_EXT, this->_library_devmode, this->_library_showhidden);
+  validationError = validatePackageFilenames(installed);
+  if(!validationError.empty()) {
+    this->_error(L"addToLibrary", validationError);
+    return OM_RESULT_ERROR;
+  }
+  for(size_t i = 0; i < src_path.size(); ++i)
+    installed.push_back(Om_concatPaths(this->_library_path, Om_getFilePart(src_path[i])));
+  validationError = validatePackageFilenames(installed);
+  if(!validationError.empty()) {
+    this->_error(L"addToLibrary", validationError);
+    return OM_RESULT_ERROR;
+  }
+
   // copy files
   OmWString dst_path;
 
@@ -1254,10 +1375,39 @@ OmResult OmModChan::importToLibrary(const OmWStringArray& paths, Om_progressCb p
   bool has_error = false;
   bool has_abort = false;
 
-  OmModPack* ModPack = new OmModPack(this);
+  std::vector<std::unique_ptr<OmModPack>> packages;
+  packages.reserve(paths.size());
+  OmWStringArray destinations;
+  destinations.reserve(paths.size());
+  for(size_t i = 0; i < paths.size(); ++i) {
+    std::unique_ptr<OmModPack> ModPack(new OmModPack(this));
+    if(!ModPack->parseSource(paths[i])) {
+      this->_error(L"importToLibrary", Om_errParse(L"Mod directory", Om_getFilePart(paths[i]), ModPack->lastError()));
+      return OM_RESULT_ERROR;
+    }
+    destinations.push_back(Om_concatPaths(this->libraryPath(), importedPackageFilename(ModPack.get())));
+    packages.push_back(std::move(ModPack));
+  }
 
-  OmWString filename;
-  OmWString dst_path;
+  OmWString validationError = validatePackageFilenames(destinations);
+  if(!validationError.empty()) {
+    this->_error(L"importToLibrary", validationError);
+    return OM_RESULT_ERROR;
+  }
+
+  OmWStringArray installed;
+  appendDirectoryPaths(&installed, this->_library_path, OM_PKG_FILE_EXT, this->_library_devmode, this->_library_showhidden);
+  validationError = validatePackageFilenames(installed);
+  if(!validationError.empty()) {
+    this->_error(L"importToLibrary", validationError);
+    return OM_RESULT_ERROR;
+  }
+  installed.insert(installed.end(), destinations.begin(), destinations.end());
+  validationError = validatePackageFilenames(installed);
+  if(!validationError.empty()) {
+    this->_error(L"importToLibrary", validationError);
+    return OM_RESULT_ERROR;
+  }
 
   for(size_t i = 0; i < paths.size(); ++i) {
 
@@ -1267,28 +1417,8 @@ OmResult OmModChan::importToLibrary(const OmWStringArray& paths, Om_progressCb p
         has_abort = true; break;
       }
 
-    // parse directory as Mod-package
-    if(!ModPack->parseSource(paths[i])) {
-      this->_error(L"importToLibrary", Om_errParse(L"Mod directory", Om_getFilePart(paths[i]), ModPack->lastError()));
-      has_error = true;
-      continue;
-    }
-
-    // compose filename
-    filename = Om_spacesToUnderscores(ModPack->name());
-
-    if(ModPack->version().valid()) {
-      filename += L"_v";
-      filename += ModPack->version().asString();
-    }
-
-    filename += L"." OM_PKG_FILE_EXT;
-
-    // compose final destination path
-    Om_concatPaths(dst_path, this->libraryPath(), filename);
-
     // create Mod-Package from directory
-    OmResult result = ModPack->saveAs(dst_path, OM_METHOD_ZSTD, OM_LEVEL_SLOW, nullptr, compress_cb, user_ptr);
+    OmResult result = packages[i]->saveAs(destinations[i], OM_METHOD_ZSTD, OM_LEVEL_SLOW, nullptr, compress_cb, user_ptr);
     if(result != OM_RESULT_OK) {
       if(result == OM_RESULT_ABORT) {
         has_abort = true; break;
@@ -1303,8 +1433,6 @@ OmResult OmModChan::importToLibrary(const OmWStringArray& paths, Om_progressCb p
 #endif
     #endif // DEBUG
   }
-
-  delete ModPack;
 
   if(has_abort || has_error)
     return has_error ? OM_RESULT_ERROR : OM_RESULT_ABORT;
@@ -2078,6 +2206,16 @@ void OmModChan::abortModOps()
 ///
 void OmModChan::queueModOps(const OmPModPackArray& selection, Om_beginCb begin_cb, Om_progressCb progress_cb, Om_resultCb result_cb, Om_notifyCb notify_cb, void* user_ptr)
 {
+  const OmWString validationError = validatePackageSelection(selection);
+  if(!validationError.empty()) {
+    this->_error(L"queueModOps", validationError);
+    if(result_cb)
+      for(size_t i = 0; i < selection.size(); ++i)
+        if(selection[i])
+          result_cb(user_ptr, OM_RESULT_ERROR, reinterpret_cast<uint64_t>(selection[i]));
+    return;
+  }
+
   if(this->_modops_queue.empty()) {
 
     // another operation is currently processing
@@ -2147,6 +2285,16 @@ void OmModChan::queueModOps(const OmPModPackArray& selection, Om_beginCb, Om_pro
 
 OmResult OmModChan::execModOps(const OmPModPackArray& selection, Om_beginCb begin_cb, Om_progressCb progress_cb, Om_resultCb result_cb, void* user_ptr)
 {
+  const OmWString validationError = validatePackageSelection(selection);
+  if(!validationError.empty()) {
+    this->_error(L"execModOps", validationError);
+    if(result_cb)
+      for(size_t i = 0; i < selection.size(); ++i)
+        if(selection[i])
+          result_cb(user_ptr, OM_RESULT_ERROR, reinterpret_cast<uint64_t>(selection[i]));
+    return OM_RESULT_ERROR;
+  }
+
   bool invalid_call = false;
 
   // install queue not empty processing
