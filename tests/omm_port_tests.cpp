@@ -30,8 +30,10 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <climits>
@@ -454,6 +456,13 @@ void testArchiveCompressionAvailability()
 #endif
     },
     {OM_METHOD_LZMA,
+#ifdef HAVE_LZMA
+     true
+#else
+     false
+#endif
+    },
+    {OM_METHOD_LZMA2,
 #ifdef HAVE_LZMA
      true
 #else
@@ -1676,6 +1685,124 @@ void testConcreteChannelUnsupportedOps()
 }
 #endif // _WIN32
 
+/// \brief Directory monitor fixture — tests the native backend on each platform.
+///
+/// Windows uses ReadDirectoryChangesW (src/OmDirNotify.cpp), POSIX uses
+/// inotify (src/OmDirNotifyPosix.cpp). Both must deliver OM_NOTIFY_CREATED,
+/// OM_NOTIFY_ALTERED, and OM_NOTIFY_DELETED with the full item path.
+void testDirectoryMonitor()
+{
+  TempDirectory temp;
+  const fs::path watchDir = temp.path("monitor-watch");
+  fs::create_directories(watchDir);
+
+  struct MonitorEvent
+  {
+    OmNotify notify;
+    OmWString path;
+  };
+  std::vector<MonitorEvent> events;
+  std::mutex events_mutex;
+
+  auto notifyCb = [](void* user, OmNotify notify, uint64_t param) {
+    auto* ctx = static_cast<std::pair<std::vector<MonitorEvent>*, std::mutex*>*>(user);
+    std::lock_guard<std::mutex> lock(*ctx->second);
+    ctx->first->push_back({notify, reinterpret_cast<const wchar_t*>(param)});
+  };
+
+  std::pair<std::vector<MonitorEvent>*, std::mutex*> cbCtx{&events, &events_mutex};
+
+  OmDirNotify monitor;
+  monitor.setCallback(notifyCb, &cbCtx);
+  monitor.startMonitor(widePath(watchDir));
+  expect(monitor.isMonitoring(), "OMM directory monitor did not start");
+
+  // Helper: wait until at least one event matching the predicate arrives
+  auto waitFor = [&](std::function<bool(const MonitorEvent&)> pred, int timeoutMs) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    while(std::chrono::steady_clock::now() < deadline) {
+      {
+        std::lock_guard<std::mutex> lock(events_mutex);
+        for(const MonitorEvent& ev : events) {
+          if(pred(ev))
+            return true;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+  };
+
+  const fs::path createdFile = watchDir / "created.ozp";
+  const OmWString createdPath = widePath(createdFile);
+
+  // --- OM_NOTIFY_CREATED ---
+  writeFile(createdFile, "created payload\n");
+  expect(waitFor([&](const MonitorEvent& ev) {
+    return ev.notify == OM_NOTIFY_CREATED && ev.path == createdPath;
+  }, 5000), "OMM directory monitor did not report file creation");
+
+  // --- OM_NOTIFY_ALTERED ---
+  {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    events.clear();
+  }
+  writeFile(createdFile, "modified payload\n");
+  expect(waitFor([&](const MonitorEvent& ev) {
+    return ev.notify == OM_NOTIFY_ALTERED && ev.path == createdPath;
+  }, 5000), "OMM directory monitor did not report file modification");
+
+  // --- OM_NOTIFY_DELETED ---
+  {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    events.clear();
+  }
+  fs::remove(createdFile);
+  expect(waitFor([&](const MonitorEvent& ev) {
+    return ev.notify == OM_NOTIFY_DELETED && ev.path == createdPath;
+  }, 5000), "OMM directory monitor did not report file deletion");
+
+  // --- Subdirectory creation fires CREATED for the directory itself ---
+  {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    events.clear();
+  }
+  const fs::path subDir = watchDir / "subdir";
+  fs::create_directories(subDir);
+  const OmWString subDirPath = widePath(subDir);
+  expect(waitFor([&](const MonitorEvent& ev) {
+    return ev.notify == OM_NOTIFY_CREATED && ev.path == subDirPath;
+  }, 5000), "OMM directory monitor did not report subdirectory creation");
+
+  // --- File created inside subdirectory maps to the subdirectory (subitem) ---
+  {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    events.clear();
+  }
+  writeFile(subDir / "nested.bin", "nested\n");
+  // Win32 __get_item_name treats subtree items as modification of the direct
+  // child. POSIX backend replicates this: the notification path is the
+  // subdirectory, not the nested file.
+  expect(waitFor([&](const MonitorEvent& ev) {
+    return ev.notify == OM_NOTIFY_ALTERED && ev.path == subDirPath;
+  }, 5000), "OMM directory monitor did not map subitem event to direct child");
+
+  // --- stopMonitor stops delivery ---
+  monitor.stopMonitor();
+  expect(!monitor.isMonitoring(), "OMM directory monitor still running after stop");
+
+  {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    events.clear();
+  }
+  writeFile(watchDir / "after-stop.bin", "after stop\n");
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  {
+    std::lock_guard<std::mutex> lock(events_mutex);
+    expect(events.empty(), "OMM directory monitor delivered events after stopMonitor");
+  }
+}
+
 #ifndef _WIN32
 /// \brief Concrete OmModHub fixture — POSIX only.
 ///
@@ -2361,6 +2488,7 @@ int main()
 #endif
     {"OMM concrete channel roundtrip", testConcreteChannelRoundtrip},
     {"OMM concrete channel rejects collisions", testConcreteChannelRejectsCollisions},
+    {"OMM directory monitor", testDirectoryMonitor},
 #ifndef _WIN32
     {"OMM concrete channel unsupported ops", testConcreteChannelUnsupportedOps},
     {"OMM concrete hub roundtrip", testConcreteHubRoundtrip},

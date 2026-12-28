@@ -207,10 +207,8 @@ OmModChan::OmModChan(OmModHubBase* ModHub) :
   _down_max_thread(0),
   _layout_repositories_span(70)
 {
-#ifdef _WIN32
   // set parameters for library monitor
   this->_monitor.setCallback(OmModChan::_monitor_notify_fn, this);
-#endif
 }
 
 #ifdef _WIN32
@@ -928,7 +926,6 @@ void OmModChan::notifyNetLibraryStop()
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #endif
 
-#ifdef _WIN32
 ///
 void OmModChan::_monitor_notify_fn(void* ptr, OmNotify notify, uint64_t param)
 {
@@ -1104,7 +1101,6 @@ void OmModChan::_monitor_notify_fn(void* ptr, OmNotify notify, uint64_t param)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
-#endif
 
 void OmModChan::clearModLibrary()
 {

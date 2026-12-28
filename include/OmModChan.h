@@ -1528,9 +1528,7 @@ class OmModChan : public OmModChanBase
     // library monitoring
     OmDirNotify           _monitor;
 
-#ifdef _WIN32
     static void           _monitor_notify_fn(void*, OmNotify, uint64_t);
-#endif
 
     Om_notifyCb           _modpack_notify_cb;
 

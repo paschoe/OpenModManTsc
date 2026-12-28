@@ -196,6 +196,7 @@ if(WIN32)
     target_link_libraries(omm_core PUBLIC advapi32 shell32 shlwapi)
 else()
     target_sources(omm_core PRIVATE
+        src/OmDirNotifyPosix.cpp
         src/OmUtil/OmUtilStrPosix.cpp
         src/OmUtil/OmUtilFsPosix.cpp
     )

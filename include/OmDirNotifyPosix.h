@@ -19,33 +19,101 @@
 
 #include "OmBase.h"
 
-/// \brief No-op directory monitor for platforms without a ported backend.
+#include <atomic>
+#include <mutex>
+#include <thread>
+
+/// \brief Directory monitoring class (POSIX/inotify backend)
 ///
-/// The local library can still be loaded and refreshed explicitly. Live
-/// filesystem notifications require a native backend for the target platform.
+/// Class to provide directory changes monitoring using Linux inotify.
+///
+/// The callback receives the full path of the changed item as \c param
+/// (reinterpret_cast<const wchar_t*>(param)), matching the Win32 backend.
 ///
 class OmDirNotify
 {
   public:
 
-    OmDirNotify() : _notify_cb(nullptr), _user_ptr(nullptr) {}
+    /// \brief Constructor.
+    ///
+    /// Default constructor.
+    ///
+    OmDirNotify();
 
-    void setCallback(Om_notifyCb notify_cb, void* user_ptr)
-    {
-      this->_notify_cb = notify_cb;
-      this->_user_ptr = user_ptr;
+    /// \brief Destructor.
+    ///
+    /// Stops monitoring if active.
+    ///
+    ~OmDirNotify();
+
+    /// \brief Set notification callback
+    ///
+    /// Set callback function and custom pointer for changes notifications.
+    ///
+    /// \param[in] notify_cb  : Callback for changes notifications
+    /// \param[in] user_ptr   : Custom pointer passed to callback
+    ///
+    void setCallback(Om_notifyCb notify_cb, void* user_ptr);
+
+    /// \brief Start monitoring
+    ///
+    /// Starts the monitoring of the directory specified in path.
+    ///
+    /// \param[in] path       : Path to directory to monitor
+    ///
+    void startMonitor(const OmWString& path);
+
+    /// \brief Stop monitoring
+    ///
+    /// Stop the currently running monitoring if any.
+    ///
+    void stopMonitor();
+
+    /// \brief Check whether is monitoring
+    ///
+    /// Returns whether this instance is currently monitoring a directory.
+    ///
+    /// \return True if directory monitoring, false otherwise
+    ///
+    bool isMonitoring() const {
+      return this->_running.load();
     }
 
-    void startMonitor(const OmWString&) {}
+  private: ///          - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
-    void stopMonitor() {}
+    OmWString             _path;
 
-    bool isMonitoring() const { return false; }
+    Om_notifyCb           _notify_cb;
 
-  private:
+    void*                 _user_ptr;
 
-    Om_notifyCb _notify_cb;
-    void*       _user_ptr;
+    std::thread           _changes_th;
+
+    std::atomic<bool>     _running;
+
+    std::atomic<bool>     _stop_requested;
+
+    int                   _inotify_fd;
+
+    int                   _watch_fd;
+
+    std::mutex            _cb_mutex;
+
+    void                  _changes_run_fn();
+
+    void                  _dispatch(OmNotify notify, const OmWString& path);
+
+    /// Access-check queue: newly created items are retried until they can be
+    /// opened exclusively, mirroring the Win32 _access_check_run_fn behavior
+    /// so OM_NOTIFY_CREATED fires only when the file is fully available.
+    OmWStringArray        _added_queue;
+
+    std::mutex            _queue_mutex;
+
+    void                  _access_check_add(const OmWString& path);
+
+    bool                  _access_check_try(const OmWString& path);
+
 };
 
 #endif // OMDIRNOTIFYPOSIX_H
