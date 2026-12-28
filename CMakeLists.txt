@@ -189,6 +189,7 @@ endif()
 
 if(WIN32)
     target_sources(omm_core PRIVATE
+        src/OmDirNotify.cpp
         src/OmUtil/OmUtilStr.cpp
         src/OmUtil/OmUtilFs.cpp
     )
