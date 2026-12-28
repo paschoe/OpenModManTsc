@@ -1897,18 +1897,20 @@ void testRepositoryRoundtrip()
       "NetPack parseReference should reject missing bytes/checksum");
   }
 
-  // --- OmConnect POSIX stub ---
+  // --- OmConnect stub (networking disabled in this build) ---
+#ifndef OM_ENABLE_NET
   {
     OmConnect conn;
     expect(!conn.isPerforming(), "OmConnect stub isPerforming should be false");
 
     OmCString response;
     expect(conn.requestHttpGet(L"https://example.com/test", &response) == OM_RESULT_ERROR,
-      "OmConnect stub requestHttpGet should fail on POSIX");
+      "OmConnect stub requestHttpGet should fail without OM_ENABLE_NET");
 
     expect(!conn.requestHttpGet(L"https://example.com/test", L"/tmp/test.dl", false),
-      "OmConnect stub file download should fail on POSIX");
+      "OmConnect stub file download should fail without OM_ENABLE_NET");
   }
+#endif // OM_ENABLE_NET
 
   // --- OmUtilZip deflate/inflate roundtrip ---
   {

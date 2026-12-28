@@ -18,7 +18,7 @@
 #define OMCONNECT_H
 
 #include "OmBase.h"
-#ifdef _WIN32
+#if defined(_WIN32) && defined(OM_ENABLE_NET)
 #include "OmBaseWin.h"
 #endif
 
@@ -188,7 +188,7 @@ class OmConnect
 
     void*               _perform_hwo;
 
-#ifdef _WIN32
+#if defined(_WIN32) && defined(OM_ENABLE_NET)
     static DWORD WINAPI _perform_run_fn(void*);
 
     static VOID WINAPI  _perform_end_fn(void*,uint8_t);
@@ -196,7 +196,7 @@ class OmConnect
 
     static size_t       _perform_write_mem_fn(char*, size_t, size_t, void*);
 
-#ifdef _WIN32
+#if defined(_WIN32) && defined(OM_ENABLE_NET)
     static size_t       _perform_write_fio_fn(char*, size_t, size_t, void*);
 #endif
 

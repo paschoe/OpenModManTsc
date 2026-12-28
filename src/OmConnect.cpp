@@ -19,7 +19,7 @@
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 #include "OmConnect.h"
 
-#ifdef _WIN32
+#if defined(_WIN32) && defined(OM_ENABLE_NET)
 
 #include <curl/curl.h>
 
@@ -823,14 +823,15 @@ OmWString OmConnect::lastError() const
   return str;
 }
 
-#else // _WIN32
+#else // _WIN32 && OM_ENABLE_NET
 
 ///
-///  POSIX stub implementation.
+///  Stub implementation (POSIX, or Windows without OM_ENABLE_NET).
 ///
-///  Networking (libcurl) is not yet ported to POSIX. All request methods
+///  Networking (libcurl) is not yet enabled. All request methods
 ///  fail explicitly. A dedicated networking slice will provide the real
-///  libcurl-based implementation.
+///  libcurl-based implementation (enable with -DOM_ENABLE_NET=ON once
+///  libcurl is available through the vcpkg manifest).
 ///
 
 OmConnect::OmConnect() :
@@ -927,7 +928,7 @@ bool OmConnect::isPerforming() const
 
 OmWString OmConnect::lastError() const
 {
-  return L"networking is not available on this platform";
+  return L"networking is not available in this build";
 }
 
-#endif // _WIN32
+#endif // _WIN32 && OM_ENABLE_NET
