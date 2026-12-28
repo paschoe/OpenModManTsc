@@ -149,8 +149,10 @@ OmModChan::OmModChan(OmModHubBase* ModHub) :
   _locked_net_library(false),
 #endif
   _modops_abort(false),
+#ifdef _WIN32
   _modops_hth(nullptr),
   _modops_hwo(nullptr),
+#endif
   _modops_dones(0),
   _modops_percent(0),
   _modops_begin_cb(nullptr),
@@ -247,7 +249,15 @@ void OmModChan::close()
   Om_threadClear(this->_modops_hth, this->_modops_hwo);
   this->_modops_hth = nullptr;
   this->_modops_hwo = nullptr;
+#else
+  // stop and join ModOps thread
+  if(this->_modops_th.joinable()) {
+    this->_modops_abort.store(true);
+    this->_modops_th.join();
+  }
+#endif
 
+#ifdef _WIN32
   // stop and clear Supersed thread
   if(this->_supersed_hth) {
     this->_supersed_abort = true;
@@ -2192,13 +2202,19 @@ void OmModChan::prepareCleaning(const OmPModPackArray& selection, OmPModPackArra
 ///
 void OmModChan::abortModOps()
 {
-  if(this->_modops_queue.size())
+  if(this->_modops_queue.size()) {
+#ifdef _WIN32
     this->_modops_abort = true;
+#else
+    this->_modops_abort.store(true);
+#endif
+  }
 }
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-#ifdef _WIN32
+///
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
 void OmModChan::queueModOps(const OmPModPackArray& selection, Om_beginCb begin_cb, Om_progressCb progress_cb, Om_resultCb result_cb, Om_notifyCb notify_cb, void* user_ptr)
 {
@@ -2212,6 +2228,7 @@ void OmModChan::queueModOps(const OmPModPackArray& selection, Om_beginCb begin_c
     return;
   }
 
+#ifdef _WIN32
   if(this->_modops_queue.empty()) {
 
     // another operation is currently processing
@@ -2264,20 +2281,72 @@ void OmModChan::queueModOps(const OmPModPackArray& selection, Om_beginCb begin_c
     this->_modops_hth = Om_threadCreate(OmModChan::_modops_run_fn, this);
     this->_modops_hwo = Om_threadWaitEnd(this->_modops_hth, OmModChan::_modops_end_fn, this);
   }
-}
-
-///
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-///
 #else
-void OmModChan::queueModOps(const OmPModPackArray& selection, Om_beginCb, Om_progressCb, Om_resultCb result_cb, Om_notifyCb, void* user_ptr)
-{
-  this->_error(L"queueModOps", L"asynchronous Mod-Operations are not supported on this platform; use execModOps");
-  if(result_cb)
-    for(size_t i = 0; i < selection.size(); ++i)
-      result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(selection[i]));
-}
+  std::lock_guard<std::mutex> lock(this->_modops_mutex);
+
+  // Join a previously completed worker thread before potentially starting a new one.
+  // After _modops_end_fn runs, the thread has finished but remains joinable until
+  // joined here or in close().
+  if(this->_modops_th.joinable() && this->_modops_queue.empty() && !this->_locked_mod_library)
+    this->_modops_th.join();
+
+  if(this->_modops_queue.empty()) {
+
+    // another operation is currently processing
+    if(this->_locked_mod_library) {
+
+      this->_log(OM_LOG_WRN, L"queueModOps", L"local library is locked by another operation");
+
+      if(result_cb)  // flush all results with abort
+        for(size_t i = 0; i < selection.size(); ++i)
+          result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(selection[i]));
+
+      return;
+    }
+
+    this->_modops_begin_cb = begin_cb;
+    this->_modops_progress_cb = progress_cb;
+    this->_modops_result_cb = result_cb;
+    this->_modops_notify_cb = notify_cb;
+    this->_modops_user_ptr = user_ptr;
+
+    // reset global progression parameters
+    this->_modops_dones = 0;
+    this->_modops_percent = 0;
+
+  } else {
+
+    // emit a warning in case a crazy client starts new download with
+    // different parameters than current
+    if(this->_modops_begin_cb != begin_cb ||
+       this->_modops_progress_cb != progress_cb ||
+       this->_modops_result_cb != result_cb ||
+       this->_modops_notify_cb != notify_cb ||
+       this->_modops_user_ptr != user_ptr) {
+      this->_log(OM_LOG_WRN, L"queueModOps", L"changing callbacks for a running thread is not allowed");
+    }
+  }
+
+  // lock the local library to prevent concurrent array manipulation
+  this->_locked_mod_library = true;
+
+  // reset abort flag
+  this->_modops_abort.store(false);
+
+  for(size_t i = 0; i < selection.size(); ++i)
+    Om_push_backUnique(this->_modops_queue, selection[i]);
+
+  if(!this->_modops_th.joinable()) {
+
+    // launch thread: the worker runs _modops_run_fn then _modops_end_fn
+    // sequentially, mirroring the Win32 thread-pool wait callback pattern
+    this->_modops_th = std::thread([this]() {
+      OmModChan::_modops_run_fn(this);
+      OmModChan::_modops_end_fn(this, 0);
+    });
+  }
 #endif
+}
 
 OmResult OmModChan::execModOps(const OmPModPackArray& selection, Om_beginCb begin_cb, Om_progressCb progress_cb, Om_resultCb result_cb, void* user_ptr)
 {
@@ -2364,7 +2433,11 @@ uint32_t OmModChan::_modops_run_fn(void* ptr)
 
     OmModPack* ModPack = self->_modops_queue.front();
 
+#ifdef _WIN32
     if(self->_modops_abort) {
+#else
+    if(self->_modops_abort.load()) {
+#endif
 
       // flush all queue with abort result
 
@@ -2400,7 +2473,11 @@ uint32_t OmModChan::_modops_run_fn(void* ptr)
       if(result != OM_RESULT_OK) {
         exit_code = result;
         if(result == OM_RESULT_ABORT)
+#ifdef _WIN32
           self->_modops_abort = true;
+#else
+          self->_modops_abort.store(true);
+#endif
       }
 
     } else {
@@ -2429,7 +2506,11 @@ uint32_t OmModChan::_modops_run_fn(void* ptr)
           self->_modops_progress_cb(self->_modops_user_ptr, 0, 0, reinterpret_cast<uint64_t>(ModPack));
 
         if(result == OM_RESULT_ABORT)
+#ifdef _WIN32
           self->_modops_abort = true;
+#else
+          self->_modops_abort.store(true);
+#endif
       }
 
     }
@@ -2463,7 +2544,11 @@ bool OmModChan::_modops_progress_fn(void* ptr, size_t tot, size_t cur, uint64_t 
     if(!self->_modops_progress_cb(self->_modops_user_ptr, tot, cur, param))
       self->abortModOps();
 
+#ifdef _WIN32
   return !self->_modops_abort;
+#else
+  return !self->_modops_abort.load();
+#endif
 }
 
 ///
@@ -2501,8 +2586,10 @@ void OmModChan::_modops_end_fn(void* ptr, uint8_t fired)
   self->_modops_dones = 0;
   self->_modops_percent = 0;
 
+#ifdef _WIN32
   self->_modops_hth = nullptr;
   self->_modops_hwo = nullptr;
+#endif
 
   self->_modops_user_ptr = nullptr;
   self->_modops_begin_cb = nullptr;

@@ -21,6 +21,10 @@
 #include "OmBase.h"
 #ifdef _WIN32
 #include "OmBaseWin.h"
+#else
+#include <atomic>
+#include <mutex>
+#include <thread>
 #endif
 
 #include "OmXmlConf.h"
@@ -639,11 +643,19 @@ class OmModHub : public OmModHubBase
     bool                  _locked_presets;
 
     // Presets executions
+#ifdef _WIN32
     bool                  _psexec_abort;
 
     void*                 _psexec_hth;
 
     void*                 _psexec_hwo;
+#else
+    std::atomic<bool>     _psexec_abort;
+
+    std::thread           _psexec_th;
+
+    std::mutex            _psexec_mutex;
+#endif
 
     OmPModPsetQueue       _psexec_queue;
 

@@ -25,6 +25,9 @@
 #include "OmDirNotify.h"
 #else
 #include "OmDirNotifyPosix.h"
+#include <atomic>
+#include <mutex>
+#include <thread>
 #endif
 
 #include "OmXmlConf.h"
@@ -1565,11 +1568,19 @@ class OmModChan : public OmModChanBase
 #endif
 
     // mods install/restore
+#ifdef _WIN32
     bool                  _modops_abort;
 
     void*                 _modops_hth;
 
     void*                 _modops_hwo;
+#else
+    std::atomic<bool>     _modops_abort;
+
+    std::thread           _modops_th;
+
+    std::mutex            _modops_mutex;
+#endif
 
     OmPModPackQueue       _modops_queue;
 

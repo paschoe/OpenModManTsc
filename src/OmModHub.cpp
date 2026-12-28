@@ -54,8 +54,10 @@ OmModHub::OmModHub(OmModMan* ModMan) :
   _active_channel(-1),
   _locked_presets(false),
   _psexec_abort(false),
+#ifdef _WIN32
   _psexec_hth(nullptr),
   _psexec_hwo(nullptr),
+#endif
   _psexec_dones(0),
   _psexec_percent(0),
   _psexec_begin_cb(nullptr),
@@ -91,6 +93,11 @@ void OmModHub::close()
     this->_psexec_abort = true;
     WaitForSingleObject(this->_psexec_hth, 1000);
   }
+#else
+  if(this->_psexec_th.joinable()) {
+    this->_psexec_abort.store(true);
+    this->_psexec_th.join();
+  }
 #endif
 
   this->_modlib_notify_cb = nullptr;
@@ -101,9 +108,9 @@ void OmModHub::close()
 
 #ifdef _WIN32
   Om_threadClear(this->_psexec_hth, this->_psexec_hwo);
-#endif
   this->_psexec_hth = nullptr;
   this->_psexec_hwo = nullptr;
+#endif
 
   this->_xml.clear();
 
@@ -133,7 +140,11 @@ void OmModHub::close()
 
   this->_locked_presets = false;
 
+#ifdef _WIN32
   this->_psexec_abort = false;
+#else
+  this->_psexec_abort.store(false);
+#endif
   this->_psexec_dones = 0;
   this->_psexec_percent = 0;
   this->_psexec_begin_cb = nullptr;
@@ -1089,7 +1100,11 @@ void OmModHub::loadLayout(bool* chnlv, int* chnlv_h, bool* pstlv, int* pstlv_w, 
 ///
 void OmModHub::abortPresets()
 {
+#ifdef _WIN32
   this->_psexec_abort = true;
+#else
+  this->_psexec_abort.store(true);
+#endif
 }
 
 ///
@@ -1097,15 +1112,7 @@ void OmModHub::abortPresets()
 ///
 void OmModHub::queuePresets(OmModPset* ModPset, Om_beginCb begin_cb, Om_progressCb progress_cb, Om_resultCb result_cb, void* user_ptr)
 {
-#ifndef _WIN32
-  // Asynchronous preset execution requires Win32 threading.
-  // Fail explicitly on POSIX rather than pretending to queue.
-  OM_UNUSED(begin_cb);
-  OM_UNUSED(progress_cb);
-  if(result_cb)
-    result_cb(user_ptr, OM_RESULT_ABORT, reinterpret_cast<uint64_t>(ModPset));
-  return;
-#else
+#ifdef _WIN32
   if(this->_psexec_queue.empty()) {
 
     this->_psexec_begin_cb = begin_cb;
@@ -1143,6 +1150,53 @@ void OmModHub::queuePresets(OmModPset* ModPset, Om_beginCb begin_cb, Om_progress
     this->_psexec_hth = Om_threadCreate(OmModHub::_psexec_run_fn, this);
     this->_psexec_hwo = Om_threadWaitEnd(this->_psexec_hth, OmModHub::_psexec_end_fn, this);
   }
+#else
+  std::lock_guard<std::mutex> lock(this->_psexec_mutex);
+
+  // Join a previously completed worker thread before potentially starting a new one.
+  if(this->_psexec_th.joinable() && this->_psexec_queue.empty() && !this->_locked_presets)
+    this->_psexec_th.join();
+
+  if(this->_psexec_queue.empty()) {
+
+    this->_psexec_begin_cb = begin_cb;
+    this->_psexec_progress_cb = progress_cb;
+    this->_psexec_result_cb = result_cb;
+    this->_psexec_user_ptr = user_ptr;
+
+    // reset global progression parameters
+    this->_psexec_dones = 0;
+    this->_psexec_percent = 0;
+
+    // presets list and parameters is locked
+    this->_locked_presets = true;
+
+  } else {
+
+    // emit a warning in case a crazy client starts new download with
+    // different parameters than current
+    if(this->_psexec_begin_cb != begin_cb ||
+       this->_psexec_result_cb != result_cb ||
+       this->_psexec_progress_cb != progress_cb ||
+       this->_psexec_user_ptr != user_ptr) {
+      this->_log(OM_LOG_WRN, L"queuePresets", L"changing callbacks for a running thread is not allowed");
+    }
+  }
+
+  // reset abort flag
+  this->_psexec_abort.store(false);
+
+  Om_push_backUnique(this->_psexec_queue, ModPset);
+
+  if(!this->_psexec_th.joinable()) {
+
+    // launch thread: the worker runs _psexec_run_fn then _psexec_end_fn
+    // sequentially, mirroring the Win32 thread-pool wait callback pattern
+    this->_psexec_th = std::thread([this]() {
+      OmModHub::_psexec_run_fn(this);
+      OmModHub::_psexec_end_fn(this, 0);
+    });
+  }
 #endif
 }
 
@@ -1174,7 +1228,11 @@ uint32_t OmModHub::_psexec_run_fn(void* ptr)
 
     ModPset->lock(); //< lock preset so it cannot be modified
 
+#ifdef _WIN32
     if(self->_psexec_abort) {
+#else
+    if(self->_psexec_abort.load()) {
+#endif
 
       // flush all queue with abort result
 
@@ -1241,7 +1299,11 @@ uint32_t OmModHub::_psexec_run_fn(void* ptr)
           }
       }
 
+#ifdef _WIN32
       if(self->_psexec_abort) {
+#else
+      if(self->_psexec_abort.load()) {
+#endif
         result = OM_RESULT_ABORT; break;
       }
     }
@@ -1287,8 +1349,10 @@ void OmModHub::_psexec_end_fn(void* ptr,uint8_t fired)
   self->_psexec_dones = 0;
   self->_psexec_percent = 0;
 
+#ifdef _WIN32
   self->_psexec_hth = nullptr;
   self->_psexec_hwo = nullptr;
+#endif
 
   self->_psexec_begin_cb = nullptr;
   self->_psexec_progress_cb = nullptr;

@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -1402,6 +1403,134 @@ void testConcreteChannelRoundtrip()
   expect(chan.modpackCount() == 0, "OMM concrete channel retained modpacks after close");
 }
 
+void testConcreteChannelAsyncModOps()
+{
+  TempDirectory temp;
+
+  const fs::path hubHome = temp.path("hub");
+  fs::create_directories(hubHome);
+
+  OmModHub hub(nullptr);
+  openDeferredHub(&hub, hubHome);
+
+  const fs::path targetDir = temp.path("target");
+  fs::create_directories(targetDir / "Assets" / "Route");
+  writeFile(targetDir / "Assets" / "Route" / "route.bin", "ORIGINAL route content\n");
+
+  const fs::path chanDir = hubHome / "TestChannel";
+  fs::create_directories(chanDir);
+  const fs::path chanXmlPath = chanDir / "channel.omx";
+  {
+    OmXmlConf xml(OM_XMAGIC_CHN);
+    xml.addChild(L"uuid").setContent(L"{test-channel-async}");
+    xml.addChild(L"title").setContent(L"Test Channel");
+    xml.addChild(L"install").setContent(widePath(targetDir));
+    OmXmlNode comp = xml.addChild(L"backup_comp");
+    comp.setAttr(L"method", -1);
+    comp.setAttr(L"level", -1);
+    expect(xml.save(widePath(chanXmlPath)), "OMM async channel XML fixture creation failed");
+  }
+
+  OmModChan chan(&hub);
+  expect(chan.open(widePath(chanXmlPath)), "OMM async channel open failed");
+
+  // Place a directory-mode package source in the Library
+  const fs::path libDir = chanDir / "Library";
+  const fs::path packSrcDir = libDir / "Route_Pack v1.2";
+  fs::create_directories(packSrcDir / "Assets" / "Route");
+  writeFile(packSrcDir / "Assets" / "Route" / "route.bin", "MODDED route content\n");
+
+  chan.setLibraryDevmod(true);
+  chan.reloadModLibrary();
+
+  expect(chan.modpackCount() == 1, "OMM async channel library scan did not find the package");
+  OmModPack* pack = chan.findModpack(L"Route_Pack v1.2");
+  expect(pack != nullptr, "OMM async channel findModpack failed");
+
+  // Async install via queueModOps
+  struct AsyncResult {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool done = false;
+    OmResult result = OM_RESULT_ERROR;
+    int beginCount = 0;
+    int resultCount = 0;
+    bool notifyEnded = false;
+  };
+  AsyncResult async;
+
+  auto beginCb = [](void* user, uint64_t) {
+    auto* a = static_cast<AsyncResult*>(user);
+    std::lock_guard<std::mutex> lock(a->mutex);
+    a->beginCount++;
+  };
+  auto resultCb = [](void* user, OmResult result, uint64_t) {
+    auto* a = static_cast<AsyncResult*>(user);
+    {
+      std::lock_guard<std::mutex> lock(a->mutex);
+      a->resultCount++;
+      a->result = result;
+    }
+  };
+  auto notifyCb = [](void* user, OmNotify notify, uint64_t) {
+    auto* a = static_cast<AsyncResult*>(user);
+    if(notify == OM_NOTIFY_ENDED) {
+      std::lock_guard<std::mutex> lock(a->mutex);
+      a->notifyEnded = true;
+      a->done = true;
+    }
+    a->cv.notify_one();
+  };
+
+  OmPModPackArray selection;
+  selection.push_back(pack);
+  chan.queueModOps(selection, beginCb, nullptr, resultCb, notifyCb, &async);
+
+  // Wait for completion
+  {
+    std::unique_lock<std::mutex> lock(async.mutex);
+    bool completed = async.cv.wait_for(lock, std::chrono::seconds(10), [&] { return async.done; });
+    expect(completed, "OMM async queueModOps install did not complete within 10s");
+  }
+
+  expect(async.beginCount == 1, "OMM async queueModOps begin callback count mismatch");
+  expect(async.resultCount == 1, "OMM async queueModOps result callback count mismatch");
+  expect(async.result == OM_RESULT_OK, "OMM async queueModOps install returned non-OK result");
+  expect(async.notifyEnded, "OMM async queueModOps did not fire OM_NOTIFY_ENDED");
+
+  // Verify target was modified
+  expect(readFile(targetDir / "Assets" / "Route" / "route.bin") == "MODDED route content\n",
+    "OMM async queueModOps install did not overwrite the target file");
+  expect(pack->hasBackup(), "OMM async queueModOps package has no backup after install");
+
+  // Async restore via queueModOps
+  async.done = false;
+  async.notifyEnded = false;
+  async.result = OM_RESULT_ERROR;
+  async.beginCount = 0;
+  async.resultCount = 0;
+
+  chan.reloadModLibrary();
+  pack = chan.findModpack(L"Route_Pack v1.2");
+  expect(pack != nullptr && pack->hasBackup(), "OMM async channel reload lost backup");
+
+  selection.clear();
+  selection.push_back(pack);
+  chan.queueModOps(selection, beginCb, nullptr, resultCb, notifyCb, &async);
+
+  {
+    std::unique_lock<std::mutex> lock(async.mutex);
+    bool completed = async.cv.wait_for(lock, std::chrono::seconds(10), [&] { return async.done; });
+    expect(completed, "OMM async queueModOps restore did not complete within 10s");
+  }
+
+  expect(async.result == OM_RESULT_OK, "OMM async queueModOps restore returned non-OK result");
+  expect(readFile(targetDir / "Assets" / "Route" / "route.bin") == "ORIGINAL route content\n",
+    "OMM async queueModOps restore did not recover the original file");
+
+  chan.close();
+}
+
 void testConcreteChannelRejectsCollisions()
 {
   TempDirectory temp;
@@ -1663,17 +1792,6 @@ void testConcreteChannelUnsupportedOps()
   OmModChan chan(&hub);
   expect(chan.open(widePath(chanXmlPath)), "OMM unsupported-ops channel open failed");
 
-  // queueModOps must abort explicitly on POSIX (no worker thread)
-  bool gotAbort = false;
-  auto resultCb = [](void* user, OmResult result, uint64_t) {
-    if(result == OM_RESULT_ABORT)
-      *static_cast<bool*>(user) = true;
-  };
-  OmPModPackArray emptySelection;
-  chan.queueModOps(emptySelection, nullptr, nullptr, resultCb, nullptr, &gotAbort);
-  // Empty selection: no per-item callback, but the call must not crash or pretend to queue
-  expect(chan.modOpsQueueSize() == 0, "OMM POSIX queueModOps pretended to queue operations");
-
   // Network stubs must report empty/false, not crash
   expect(chan.netpackCount() == 0, "OMM POSIX netpackCount did not return 0");
   expect(chan.repositoryCount() == 0, "OMM POSIX repositoryCount did not return 0");
@@ -1909,16 +2027,45 @@ void testConcreteHubRoundtrip()
   hub.setTitle(L"Renamed Hub");
   expect(hub.title() == L"Renamed Hub", "OMM concrete hub setTitle did not update");
 
-  // Verify POSIX explicit-failure for async preset execution
-  bool gotAbort = false;
-  auto resultCb = [](void* user, OmResult result, uint64_t) {
-    if(result == OM_RESULT_ABORT)
-      *static_cast<bool*>(user) = true;
+  // Test async preset execution (queuePresets) — now supported on POSIX
+  // Create a preset, queue it, and wait for the result callback
+  OmModPset* asyncPset = hub.createPreset(L"Async Test");
+  expect(asyncPset != nullptr, "OMM concrete hub createPreset for async test failed");
+
+  bool gotResult = false;
+  OmResult gotResultCode = OM_RESULT_ERROR;
+  std::mutex resultMutex;
+  std::condition_variable resultCv;
+
+  struct AsyncCtx {
+    bool* gotResult;
+    OmResult* resultCode;
+    std::mutex* mutex;
+    std::condition_variable* cv;
   };
-  OmModPset* dummyPset = hub.createPreset(L"Async Test");
-  expect(dummyPset != nullptr, "OMM concrete hub createPreset for async test failed");
-  hub.queuePresets(dummyPset, nullptr, nullptr, resultCb, &gotAbort);
-  expect(gotAbort, "OMM POSIX queuePresets did not issue OM_RESULT_ABORT callback");
+
+  AsyncCtx asyncCtx{&gotResult, &gotResultCode, &resultMutex, &resultCv};
+
+  auto asyncResultCb = [](void* user, OmResult result, uint64_t) {
+    auto* ctx = static_cast<AsyncCtx*>(user);
+    {
+      std::lock_guard<std::mutex> lock(*ctx->mutex);
+      *ctx->gotResult = true;
+      *ctx->resultCode = result;
+    }
+    ctx->cv->notify_one();
+  };
+
+  hub.queuePresets(asyncPset, nullptr, nullptr, asyncResultCb, &asyncCtx);
+
+  // Wait for the async operation to complete (with timeout)
+  {
+    std::unique_lock<std::mutex> lock(resultMutex);
+    bool completed = resultCv.wait_for(lock, std::chrono::seconds(5), [&] { return gotResult; });
+    expect(completed, "OMM concrete hub queuePresets did not complete within 5s");
+    expect(gotResultCode == OM_RESULT_OK, "OMM concrete hub queuePresets returned non-OK result");
+  }
+
   hub.deletePreset(hub.presetCount() - 1);
 
   hub.close();
@@ -2487,6 +2634,7 @@ int main()
     {"OMM repository roundtrip", testRepositoryRoundtrip},
 #endif
     {"OMM concrete channel roundtrip", testConcreteChannelRoundtrip},
+    {"OMM concrete channel async mod-ops", testConcreteChannelAsyncModOps},
     {"OMM concrete channel rejects collisions", testConcreteChannelRejectsCollisions},
     {"OMM directory monitor", testDirectoryMonitor},
 #ifndef _WIN32
