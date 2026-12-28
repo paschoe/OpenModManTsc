@@ -13,31 +13,43 @@
 - Keep documentation semantically synchronized with the code and confirmed decisions in the same change. Update the canonical document rather than adding a contradictory summary; mark superseded ADRs and point to their replacement.
 - Record implemented, partially ported, and not-yet-ported behavior distinctly. Never describe the wxWidgets GUI, legacy package activation, or host build as working without observed verification.
 
-## Sandbox build and test limitation
+## Build environment detection
 
-CMake, CTest, wxWidgets, and compression development headers are not installed in the agent sandbox. Do not run `cmake`, `ctest`, or `wx-config` there and do not claim those checks passed. Direct `g++` fixture tests are allowed when their actual output is observed. The sandbox injects an older `libstdc++` through `LD_LIBRARY_PATH`; run directly built test binaries with `env -u LD_LIBRARY_PATH <binary>` and investigate any remaining failure before changing code.
+Check whether you are running inside the project devcontainer before assuming build tools are unavailable. The devcontainer (`.devcontainer/devcontainer.json`) provides CMake, Ninja, G++, GDB, and all compression/wxWidgets development headers on Debian 12.
 
-Give the user these commands to run from the repository root on the host. On Linux, install the zlib, liblzma, and zstd development packages first; their `OM_ENABLE_*` options default to ON. Use a fresh `build-omm-foundation` directory for the current hash/XML/collision slice so stale results cannot be mistaken for current verification:
+**If inside the devcontainer** (Debian 12, tools at standard paths): run the full CMake/CTest build directly. Use a fresh build directory:
 
 ```bash
-cmake -S . -B build-omm-foundation -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-omm-foundation --parallel
-ctest --test-dir build-omm-foundation --output-on-failure
+cmake -S . -B build-omm -DCMAKE_BUILD_TYPE=Debug -G Ninja
+cmake --build build-omm --parallel
+ctest --test-dir build-omm --output-on-failure
+```
+
+**If inside the restricted agent sandbox** (no CMake/CTest/wxWidgets, older libstdc++ injected via `LD_LIBRARY_PATH`): do not run `cmake`, `ctest`, or `wx-config`. Direct `g++` fixture tests are allowed when their actual output is observed. Run directly built test binaries with `env -u LD_LIBRARY_PATH <binary>` and investigate any remaining failure before changing code. Give the user the host build commands below.
+
+To detect the environment, check for `cmake` availability: `command -v cmake` or look for `/.dockerenv` combined with Debian 12 (`cat /etc/os-release`).
+
+When the agent sandbox lacks build tools, give the user these commands to run from the repository root on the host. The preferred Linux option is the devcontainer (`.devcontainer/`) which has all dependencies pre-installed. Alternatively, install the zlib, liblzma, and zstd development packages (`sudo apt install zlib1g-dev liblzma-dev libzstd-dev` on Debian/Ubuntu); their `OM_ENABLE_*` options default to ON. Use a fresh `build-omm` directory so stale results cannot be mistaken for current verification:
+
+```bash
+cmake -S . -B build-omm -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-omm --parallel
+ctest --test-dir build-omm --output-on-failure
 ```
 
 On Windows, use the pinned `vcpkg.json`/`vcpkg-configuration.json` manifest and `x64-windows-static` triplet rather than the legacy MinGW DLL/import-library directories:
 
 ```powershell
-cmake -S . -B build-omm-foundation -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
-cmake --build build-omm-foundation --config Debug --parallel
-ctest --test-dir build-omm-foundation -C Debug --output-on-failure
+cmake -S . -B build-omm -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static
+cmake --build build-omm --config Debug --parallel
+ctest --test-dir build-omm -C Debug --output-on-failure
 ```
 
-GitHub Actions uses `lukka/run-vcpkg@v11` with baseline `42b4d1e6837c17c1208345c539dc3589fa184084` and the `x64-linux`/`x64-windows-static` triplets. Run [52103015317](https://github.com/paschoe/OpenModManTsc/actions/runs/52103015317) for commit `0e04854` passed both jobs and all 10 fixture groups on each platform. Cleanup run [52103656547](https://github.com/paschoe/OpenModManTsc/actions/runs/52103656547) for commit `be322e8` also passed both jobs with the simplified workflow. Inspect the actual Actions output before claiming verification for any later commit; these results do not cover `OmModPack`, the full domain, LZMA2/XZ, or the GUI.
+GitHub Actions uses `lukka/run-vcpkg@v11` with baseline `42b4d1e6837c17c1208345c539dc3589fa184084` and the `x64-linux`/`x64-windows-static` triplets. The fixture test is `omm_port_tests` with 25 groups covering the full ported domain. Inspect the actual Actions output before claiming verification for any commit; CI results confirm only what the fixture suite covers at that commit. See `docs/mvp.md` for the detailed verification history and `STATUS.md` for current progress.
 
-If only zstd is unavailable, offer the intentional reduced configuration `-DOM_ENABLE_ZSTD=OFF` in the same fresh directory. The current fixture test is `omm_port_tests`, with 10 groups. Direct Linux normal and ASan/UBSan builds passed 10/10 on 2026-12-27. Retain the exact command/output with any future verification claim rather than inferring coverage for later changes.
+If only zstd is unavailable, offer the intentional reduced configuration `-DOM_ENABLE_ZSTD=OFF` in the same fresh directory. Retain the exact command/output with any future verification claim rather than inferring coverage for later changes.
 
-For the optional GUI target, install the wxWidgets development package first, then configure `build-omm-foundation` with `-DOM_BUILD_WXGUI=ON` and build the `openmodman-wx` target. Run these builds and tests on both Linux and Windows hosts when verifying a cross-platform slice, including the same canonical hash and collision vectors. Distinguish direct sandbox results from host-verified results; Linux fixture success does not prove Windows compatibility.
+For the optional GUI target, install the wxWidgets development package first, then configure `build-omm` with `-DOM_BUILD_WXGUI=ON` and build the `openmodman-wx` target. Run these builds and tests on both Linux and Windows hosts when verifying a cross-platform slice, including the same canonical hash and collision vectors. Distinguish direct sandbox results from host-verified results; Linux fixture success does not prove Windows compatibility.
 
 ## Safety
 
