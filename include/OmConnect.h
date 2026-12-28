@@ -18,7 +18,9 @@
 #define OMCONNECT_H
 
 #include "OmBase.h"
+#ifdef _WIN32
 #include "OmBaseWin.h"
+#endif
 
 /// \brief Network socket object
 ///
@@ -186,13 +188,17 @@ class OmConnect
 
     void*               _perform_hwo;
 
+#ifdef _WIN32
     static DWORD WINAPI _perform_run_fn(void*);
 
     static VOID WINAPI  _perform_end_fn(void*,uint8_t);
+#endif
 
     static size_t       _perform_write_mem_fn(char*, size_t, size_t, void*);
 
+#ifdef _WIN32
     static size_t       _perform_write_fio_fn(char*, size_t, size_t, void*);
+#endif
 
     static int          _perform_progress_fn(void*, int64_t, int64_t, int64_t, int64_t);
 };

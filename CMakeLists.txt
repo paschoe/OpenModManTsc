@@ -88,12 +88,14 @@ add_library(omm_core STATIC
     src/OmModChan.cpp
     src/OmModHub.cpp
     src/OmModMan.cpp
+    src/OmConnect.cpp
     src/OmUtil/OmUtilErr.cpp
     src/OmUtil/OmUtilHsh.cpp
     src/OmUtil/OmUtilPkg.cpp
     src/OmUtil/OmUtilPort.cpp
     src/OmUtil/OmUtilUnicode.cpp
     src/OmUtil/OmUtilB64.cpp
+    src/OmUtil/OmUtilZip.cpp
 )
 target_include_directories(omm_core PUBLIC ${OM_INCLUDE_DIRS})
 target_link_libraries(omm_core PUBLIC omm_thirdparty omm_minizip)
@@ -102,6 +104,8 @@ if(OM_ENABLE_IMAGE)
     target_sources(omm_core PRIVATE
         src/OmImage.cpp
         src/OmUtil/OmUtilImg.cpp
+        src/OmNetRepo.cpp
+        src/OmNetPack.cpp
         3rdparty/png/png.c
         3rdparty/png/pngerror.c
         3rdparty/png/pngget.c

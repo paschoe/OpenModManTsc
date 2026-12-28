@@ -131,7 +131,7 @@ bool OmNetPack::parseReference(OmNetRepo* NetRepo, size_t i)
   }
 
   // check whether we found a partial download data for this instance
-  if(!this->_ModChan) {
+  if(this->_ModChan) {
     // compose download temporary file name
     this->_has_part = Om_isFile(Om_concatPathsExt(this->_ModChan->libraryPath(), this->_file, L"dl_part"));
   }
@@ -452,6 +452,7 @@ bool OmNetPack::startDownload(Om_downloadCb download_cb, Om_resultCb result_cb, 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#ifdef _WIN32
 bool OmNetPack::finalizeDownload()
 {
   if(this->_dnl_result != OM_RESULT_OK) {
@@ -567,6 +568,19 @@ bool OmNetPack::finalizeDownload()
   return !this->_has_error;
 }
 
+#else // _WIN32
+
+bool OmNetPack::finalizeDownload()
+{
+  // Download finalization requires Win32 file handle APIs and is not yet
+  // ported to POSIX. Networking itself is also unavailable (OmConnect stub).
+  this->_error(L"finalizeDownload", L"download finalization is not available on this platform");
+  this->_has_error = true;
+  return false;
+}
+
+#endif // _WIN32
+
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
@@ -615,6 +629,7 @@ void OmNetPack::_dnl_result_fn(void* ptr, OmResult result, uint64_t param)
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
 ///
+#ifdef _WIN32
 OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
 {
   if(!this->_ModChan) {
@@ -823,6 +838,19 @@ OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
 
   return has_error ? OM_RESULT_ERROR : OM_RESULT_OK;
 }
+
+#else // _WIN32
+
+OmResult OmNetPack::supersede(Om_progressCb progress_cb, void* user_ptr)
+{
+  OM_UNUSED(progress_cb); OM_UNUSED(user_ptr);
+  // Supersede requires Win32-specific workflows (concrete OmModHub access,
+  // recycle bin operations) and is not yet ported to POSIX.
+  this->_error(L"supersede", L"supersede is not available on this platform");
+  return OM_RESULT_ABORT;
+}
+
+#endif // _WIN32
 
 ///
 ///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -

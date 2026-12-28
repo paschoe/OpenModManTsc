@@ -16,12 +16,14 @@
 */
 #include "OmUtilStr.h"
 
+///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
+#include "OmConnect.h"
+
+#ifdef _WIN32
+
 #include <curl/curl.h>
 
 #include <winsock.h>
-
-///  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -  -
-#include "OmConnect.h"
 
 /// \brief Optimum buffer size
 ///
@@ -820,3 +822,112 @@ OmWString OmConnect::lastError() const
 
   return str;
 }
+
+#else // _WIN32
+
+///
+///  POSIX stub implementation.
+///
+///  Networking (libcurl) is not yet ported to POSIX. All request methods
+///  fail explicitly. A dedicated networking slice will provide the real
+///  libcurl-based implementation.
+///
+
+OmConnect::OmConnect() :
+  _heasy(nullptr),
+  _hmult(nullptr),
+  _req_result(0),
+  _req_response(0),
+  _req_user_ptr(nullptr),
+  _req_response_cb(nullptr),
+  _req_result_cb(nullptr),
+  _req_download_cb(nullptr),
+  _req_abort(false),
+  _req_max_rate(0),
+  _get_data_buf(nullptr),
+  _get_data_len(0),
+  _get_data_cap(0),
+  _get_file_hnd(nullptr),
+  _get_file_own(false),
+  _rate_accu(0),
+  _rate_time(0.0),
+  _progress_off(0L),
+  _progress_tot(0L),
+  _progress_now(0L),
+  _progress_bps(0.0),
+  _perform_hth(nullptr),
+  _perform_hwo(nullptr)
+{
+
+}
+
+OmConnect::~OmConnect()
+{
+
+}
+
+void OmConnect::clear()
+{
+  this->_req_url.clear();
+  this->_req_result = 0;
+  this->_req_response = 0;
+  this->_req_user_ptr = nullptr;
+  this->_req_response_cb = nullptr;
+  this->_req_result_cb = nullptr;
+  this->_req_download_cb = nullptr;
+  this->_req_abort = false;
+  this->_req_max_rate = 0;
+
+  if(this->_get_data_buf) {
+    Om_free(this->_get_data_buf);
+    this->_get_data_buf = nullptr;
+  }
+  this->_get_data_len = 0;
+  this->_get_data_cap = 0;
+
+  this->_get_file_hnd = nullptr;
+  this->_get_file_own = false;
+}
+
+OmResult OmConnect::requestHttpGet(const OmWString& url, OmCString* reponse, uint32_t rate)
+{
+  OM_UNUSED(url); OM_UNUSED(reponse); OM_UNUSED(rate);
+  return OM_RESULT_ERROR;
+}
+
+bool OmConnect::requestHttpGet(const OmWString& url, Om_responseCb response_cb, void* user_ptr, uint32_t rate)
+{
+  OM_UNUSED(url); OM_UNUSED(response_cb); OM_UNUSED(user_ptr); OM_UNUSED(rate);
+  return false;
+}
+
+bool OmConnect::requestHttpGet(const OmWString& url, const OmWString& path, bool resume, Om_resultCb result_cb, Om_downloadCb download_cb, void* user_ptr, uint32_t rate)
+{
+  OM_UNUSED(url); OM_UNUSED(path); OM_UNUSED(resume);
+  OM_UNUSED(result_cb); OM_UNUSED(download_cb); OM_UNUSED(user_ptr); OM_UNUSED(rate);
+  return false;
+}
+
+bool OmConnect::requestHttpGet(const OmWString& url, void* hfile, bool resume, Om_resultCb result_cb, Om_downloadCb download_cb, void* user_ptr, uint32_t rate)
+{
+  OM_UNUSED(url); OM_UNUSED(hfile); OM_UNUSED(resume);
+  OM_UNUSED(result_cb); OM_UNUSED(download_cb); OM_UNUSED(user_ptr); OM_UNUSED(rate);
+  return false;
+}
+
+void OmConnect::abortRequest()
+{
+
+}
+
+bool OmConnect::isPerforming() const
+{
+  return false;
+}
+
+OmWString OmConnect::lastError() const
+{
+  return L"networking is not available on this platform";
+}
+
+#endif // _WIN32

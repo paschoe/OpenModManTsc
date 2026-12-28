@@ -8,12 +8,16 @@
 #include "OmModMan.h"
 #include "OmModPack.h"
 #include "OmModPset.h"
+#include "OmNetPack.h"
+#include "OmNetRepo.h"
+#include "OmUtil/OmUtilB64.h"
 #include "OmUtil/OmUtilErr.h"
 #include "OmUtil/OmUtilFs.h"
 #include "OmUtil/OmUtilHsh.h"
 #include "OmUtil/OmUtilImg.h"
 #include "OmUtil/OmUtilPkg.h"
 #include "OmUtil/OmUtilStr.h"
+#include "OmUtil/OmUtilZip.h"
 #include "OmVersion.h"
 #include "OmXmlConf.h"
 
@@ -1663,6 +1667,268 @@ void testImageCodecRoundtrip()
   }
 }
 #endif // OM_IMAGE_STUB
+
+#ifndef OM_IMAGE_STUB
+void testRepositoryRoundtrip()
+{
+  TempDirectory temp;
+
+  // --- Repository init/save/load roundtrip ---
+  {
+    OmNetRepo repo(nullptr);
+    repo.init(L"Test Repository");
+    expect(repo.setCoordinates(L"https://example.com/repo", L"definition"),
+      "Repository setCoordinates failed");
+
+    const OmWString path = Om_toUTF16(temp.path("repo.omx").string());
+    expect(repo.save(path) == OM_RESULT_OK, "Repository save failed");
+
+    OmNetRepo loaded(nullptr);
+    expect(loaded.load(path) == OM_RESULT_OK, "Repository load failed");
+    expect(loaded.title() == L"Test Repository", "Repository title mismatch after load");
+    expect(!loaded.uuid().empty(), "Repository UUID empty after load");
+    // base/name are runtime coordinates, not persisted in the XML definition
+  }
+
+  // --- Repository parse from XML string ---
+  {
+    const OmWString xml = L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      L"<Open_Mod_Manager_Repository>\n"
+      L"  <uuid>{test-repo-1}</uuid>\n"
+      L"  <title>Parsed Repo</title>\n"
+      L"  <downpath>files/</downpath>\n"
+      L"  <references count=\"2\">\n"
+      L"    <mod ident=\"Route_Pack v1.0\" file=\"route_pack_v1.0.ozp\" bytes=\"12345\" xxhsum=\"0123456789abcdef\" category=\"Route\">\n"
+      L"      <dependencies><ident>Core_Mod v2.0</ident></dependencies>\n"
+      L"    </mod>\n"
+      L"    <mod ident=\"Scenery_Pack v3.2\" file=\"scenery_pack_v3.2.ozp\" bytes=\"67890\" md5sum=\"fedcba9876543210\"/>\n"
+      L"  </references>\n"
+      L"</Open_Mod_Manager_Repository>";
+
+    OmNetRepo repo(nullptr);
+    expect(repo.parse(xml), "Repository parse from XML string failed");
+    expect(repo.title() == L"Parsed Repo", "Repository parsed title mismatch");
+    expect(repo.uuid() == L"{test-repo-1}", "Repository parsed UUID mismatch");
+    expect(repo.referenceCount() == 2, "Repository reference count mismatch");
+    expect(repo.hasReference(L"Route_Pack v1.0"), "Repository hasReference failed");
+    expect(!repo.hasReference(L"Nonexistent_Mod"), "Repository hasReference false positive");
+    expect(repo.indexOfReference(L"Scenery_Pack v3.2") == 1, "Repository indexOfReference mismatch");
+  }
+
+  // --- Repository reference dependencies ---
+  {
+    const OmWString xml = L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      L"<Open_Mod_Manager_Repository>\n"
+      L"  <uuid>{test-repo-2}</uuid>\n"
+      L"  <title>Dep Repo</title>\n"
+      L"  <downpath>files/</downpath>\n"
+      L"  <references count=\"2\">\n"
+      L"    <mod ident=\"Route_Pack v1.0\" file=\"route.ozp\" bytes=\"100\" xxhsum=\"0123456789abcdef\">\n"
+      L"      <dependencies>\n"
+      L"        <ident>Core_Mod v2.0</ident>\n"
+      L"        <ident>Track_Mod v1.5</ident>\n"
+      L"      </dependencies>\n"
+      L"    </mod>\n"
+      L"    <mod ident=\"Core_Mod v2.0\" file=\"core.ozp\" bytes=\"200\" xxhsum=\"fedcba9876543210\"/>\n"
+      L"  </references>\n"
+      L"</Open_Mod_Manager_Repository>";
+
+    OmNetRepo repo(nullptr);
+    expect(repo.parse(xml), "Repository parse for dependencies failed");
+    expect(repo.getReferenceDependCount(0) == 2, "Repository dependency count mismatch");
+
+    OmWStringArray depends;
+    repo.getReferenceDepends(0, &depends);
+    expect(depends.size() == 2, "Repository getReferenceDepends size mismatch");
+    expect(depends[0] == L"Core_Mod v2.0", "Repository dependency[0] mismatch");
+    expect(depends[1] == L"Track_Mod v1.5", "Repository dependency[1] mismatch");
+
+    expect(repo.findDependReference(L"Core_Mod v2.*") == 1,
+      "Repository findDependReference failed");
+  }
+
+  // --- Repository description roundtrip (deflate + DataURI) ---
+  {
+    const OmWString xml = L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      L"<Open_Mod_Manager_Repository>\n"
+      L"  <uuid>{test-repo-3}</uuid>\n"
+      L"  <title>Desc Repo</title>\n"
+      L"  <downpath>files/</downpath>\n"
+      L"  <references count=\"1\">\n"
+      L"    <mod ident=\"Test_Mod v1.0\" file=\"test.ozp\" bytes=\"100\" xxhsum=\"0123456789abcdef\"/>\n"
+      L"  </references>\n"
+      L"</Open_Mod_Manager_Repository>";
+
+    OmNetRepo repo(nullptr);
+    expect(repo.parse(xml), "Repository parse for description failed");
+
+    const OmWString description = L"This is a test mod description with some detail.";
+    repo.setReferenceDescription(0, description);
+    expect(repo.referenceHasDescription(0), "Repository referenceHasDescription failed");
+
+    const OmWString retrieved = repo.getReferenceDescription(0);
+    expect(retrieved == description, "Repository description roundtrip mismatch");
+
+    repo.setReferenceDescription(0, L"");
+    expect(!repo.referenceHasDescription(0), "Repository description clear failed");
+  }
+
+  // --- Repository custom URL ---
+  {
+    const OmWString xml = L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      L"<Open_Mod_Manager_Repository>\n"
+      L"  <uuid>{test-repo-4}</uuid>\n"
+      L"  <title>Url Repo</title>\n"
+      L"  <downpath>files/</downpath>\n"
+      L"  <references count=\"1\">\n"
+      L"    <mod ident=\"Test_Mod v1.0\" file=\"test.ozp\" bytes=\"100\" xxhsum=\"0123456789abcdef\"/>\n"
+      L"  </references>\n"
+      L"</Open_Mod_Manager_Repository>";
+
+    OmNetRepo repo(nullptr);
+    expect(repo.parse(xml), "Repository parse for URL failed");
+    expect(!repo.referenceHasUrl(0), "Repository referenceHasUrl false positive");
+
+    repo.setReferenceUrl(0, L"https://example.com/custom/mod.ozp");
+    expect(repo.referenceHasUrl(0), "Repository referenceHasUrl failed after set");
+    expect(repo.getReferenceUrl(0) == L"https://example.com/custom/mod.ozp",
+      "Repository getReferenceUrl mismatch");
+
+    repo.setReferenceUrl(0, L"");
+    expect(!repo.referenceHasUrl(0), "Repository URL clear failed");
+  }
+
+  // --- Legacy <remotes> schema migration ---
+  {
+    const OmWString xml = L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      L"<Open_Mod_Manager_Repository>\n"
+      L"  <uuid>{test-repo-5}</uuid>\n"
+      L"  <title>Legacy Repo</title>\n"
+      L"  <downpath>files/</downpath>\n"
+      L"  <remotes count=\"1\">\n"
+      L"    <remote ident=\"Legacy_Mod v1.0\" file=\"legacy.ozp\" bytes=\"100\" xxhsum=\"0123456789abcdef\">\n"
+      L"      <picture>data:image/jpeg;base64,/9j/4AAQSkZJRg==</picture>\n"
+      L"    </remote>\n"
+      L"  </remotes>\n"
+      L"</Open_Mod_Manager_Repository>";
+
+    OmNetRepo repo(nullptr);
+    expect(repo.parse(xml), "Repository legacy schema parse failed");
+    expect(repo.referenceCount() == 1, "Repository legacy reference count mismatch");
+    expect(repo.hasReference(L"Legacy_Mod v1.0"), "Repository legacy hasReference failed");
+    expect(repo.referenceHasThumbnail(0), "Repository legacy picture->thumbnail migration failed");
+  }
+
+  // --- NetPack parseReference ---
+  {
+    const OmWString xml = L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      L"<Open_Mod_Manager_Repository>\n"
+      L"  <uuid>{test-repo-6}</uuid>\n"
+      L"  <title>NetPack Repo</title>\n"
+      L"  <downpath>files/</downpath>\n"
+      L"  <references count=\"1\">\n"
+      L"    <mod ident=\"Route_Pack v1.2\" file=\"route_pack_v1.2.ozp\" bytes=\"54321\" xxhsum=\"abcdef0123456789\" category=\"Route\">\n"
+      L"      <dependencies><ident>Core_Mod v2.0</ident></dependencies>\n"
+      L"      <url>https://example.com/custom/route.ozp</url>\n"
+      L"    </mod>\n"
+      L"  </references>\n"
+      L"</Open_Mod_Manager_Repository>";
+
+    OmNetRepo repo(nullptr);
+    repo.setCoordinates(L"https://example.com/repo", L"definition");
+    expect(repo.parse(xml), "Repository parse for NetPack failed");
+
+    OmNetPack netpack(nullptr);
+    expect(netpack.parseReference(&repo, 0), "NetPack parseReference failed");
+    expect(netpack.iden() == L"Route_Pack v1.2", "NetPack iden mismatch");
+    expect(netpack.core() == L"Route_Pack", "NetPack core mismatch");
+    expect(netpack.fileName() == L"route_pack_v1.2.ozp", "NetPack fileName mismatch");
+    expect(netpack.fileSize() == 54321, "NetPack fileSize mismatch");
+    expect(netpack.fileChecksum() == L"abcdef0123456789", "NetPack checksum mismatch");
+    expect(!netpack.checksumIsMd5(), "NetPack checksumIsMd5 should be false for xxhsum");
+    expect(netpack.category() == L"Route", "NetPack category mismatch");
+    expect(netpack.dependCount() == 1, "NetPack dependCount mismatch");
+    expect(netpack.getDependIden(0) == L"Core_Mod v2.0", "NetPack dependency mismatch");
+    expect(netpack.customUrl() == L"https://example.com/custom/route.ozp",
+      "NetPack customUrl mismatch");
+    expect(netpack.hasDepend(L"Core_Mod v2.0"), "NetPack hasDepend failed");
+    expect(!netpack.hasDepend(L"Other_Mod"), "NetPack hasDepend false positive");
+  }
+
+  // --- NetPack parseReference with MD5 checksum ---
+  {
+    const OmWString xml = L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      L"<Open_Mod_Manager_Repository>\n"
+      L"  <uuid>{test-repo-7}</uuid>\n"
+      L"  <title>MD5 Repo</title>\n"
+      L"  <downpath>files/</downpath>\n"
+      L"  <references count=\"1\">\n"
+      L"    <mod ident=\"Old_Mod v0.9\" file=\"old_mod.ozp\" bytes=\"999\" md5sum=\"fedcba9876543210\"/>\n"
+      L"  </references>\n"
+      L"</Open_Mod_Manager_Repository>";
+
+    OmNetRepo repo(nullptr);
+    repo.setCoordinates(L"https://example.com/repo", L"definition");
+    expect(repo.parse(xml), "Repository parse for MD5 failed");
+
+    OmNetPack netpack(nullptr);
+    expect(netpack.parseReference(&repo, 0), "NetPack parseReference (MD5) failed");
+    expect(netpack.checksumIsMd5(), "NetPack checksumIsMd5 should be true for md5sum");
+    expect(netpack.fileChecksum() == L"fedcba9876543210", "NetPack MD5 checksum mismatch");
+  }
+
+  // --- NetPack parseReference rejects missing attributes ---
+  {
+    const OmWString xml = L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      L"<Open_Mod_Manager_Repository>\n"
+      L"  <uuid>{test-repo-8}</uuid>\n"
+      L"  <title>Bad Repo</title>\n"
+      L"  <downpath>files/</downpath>\n"
+      L"  <references count=\"1\">\n"
+      L"    <mod ident=\"Bad_Mod\" file=\"bad.ozp\"/>\n"
+      L"  </references>\n"
+      L"</Open_Mod_Manager_Repository>";
+
+    OmNetRepo repo(nullptr);
+    expect(repo.parse(xml), "Repository parse for bad reference failed");
+
+    OmNetPack netpack(nullptr);
+    expect(!netpack.parseReference(&repo, 0),
+      "NetPack parseReference should reject missing bytes/checksum");
+  }
+
+  // --- OmConnect POSIX stub ---
+  {
+    OmConnect conn;
+    expect(!conn.isPerforming(), "OmConnect stub isPerforming should be false");
+
+    OmCString response;
+    expect(conn.requestHttpGet(L"https://example.com/test", &response) == OM_RESULT_ERROR,
+      "OmConnect stub requestHttpGet should fail on POSIX");
+
+    expect(!conn.requestHttpGet(L"https://example.com/test", L"/tmp/test.dl", false),
+      "OmConnect stub file download should fail on POSIX");
+  }
+
+  // --- OmUtilZip deflate/inflate roundtrip ---
+  {
+    const char* text = "Repository description compression test data.";
+    const size_t text_len = strlen(text) + 1;
+
+    size_t def_size = 0;
+    uint8_t* def_data = Om_zDeflate(&def_size, reinterpret_cast<const uint8_t*>(text), text_len, 6);
+    expect(def_data != nullptr, "Om_zDeflate failed");
+
+    uint8_t* inf_data = Om_zInflate(def_data, def_size, text_len);
+    expect(inf_data != nullptr, "Om_zInflate failed");
+    expect(memcmp(inf_data, text, text_len) == 0, "OmUtilZip roundtrip mismatch");
+
+    Om_free(def_data);
+    Om_free(inf_data);
+  }
+}
+#endif // OM_IMAGE_STUB
+
 }
 
 int main()
@@ -1685,6 +1951,7 @@ int main()
     {"OMM backup rejects malformed hash", testBackupRejectsMalformedHash},
 #ifndef OM_IMAGE_STUB
     {"OMM image codec roundtrip", testImageCodecRoundtrip},
+    {"OMM repository roundtrip", testRepositoryRoundtrip},
 #endif
 #ifndef _WIN32
     {"OMM concrete channel roundtrip", testConcreteChannelRoundtrip},

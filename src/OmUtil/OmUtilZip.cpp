@@ -15,7 +15,6 @@
   along with Open Mod Manager. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "OmBase.h"           //< string, vector, Om_alloc, OM_MAX_PATH, etc.
-#include "OmBaseWin.h"        //< WinAPI
 
 #include "zlib-ng/zlib.h"
 
