@@ -1147,6 +1147,16 @@ void OmModChan::reloadModLibrary()
     return;
   }
 
+  // Stop the directory monitor before mutating _modpack_list. The monitor
+  // thread dispatches _monitor_notify_fn which also mutates _modpack_list
+  // without synchronization — reloading concurrently is a data race that
+  // crashes when the vector buffer is freed mid-push_back. Restart after,
+  // but only if monitoring was active on entry (open() starts monitoring
+  // after this call, so we must not start it here in that case).
+  const bool was_monitoring = this->_monitor.isMonitoring();
+  if(was_monitoring)
+    this->_monitor.stopMonitor();
+
   // clear current library
   this->clearModLibrary();
 
@@ -1205,6 +1215,10 @@ void OmModChan::reloadModLibrary()
   // as changes in local library may change status in Network library
   // we also refresh Network library
   this->refreshNetLibrary();
+
+  // Restart monitoring if it was active on entry
+  if(was_monitoring && this->accessesLibrary(OM_ACCESS_DIR_READ))
+    this->_monitor.startMonitor(this->_library_path);
 
   #ifdef DEBUG
   std::cout << "DEBUG => OmModChan::reloadModLibrary\n";
@@ -4333,6 +4347,12 @@ void OmModChan::setLibraryDevmod(bool enable)
   if(!this->_xml.valid())
     return;
 
+  // Stop the monitor before writing _library_devmode — the monitor thread
+  // reads it in _monitor_notify_fn without synchronization.
+  const bool was_monitoring = this->_monitor.isMonitoring();
+  if(was_monitoring)
+    this->_monitor.stopMonitor();
+
   this->_library_devmode = enable;
 
   if(this->_xml.hasChild(L"library_devmode")) {
@@ -4345,6 +4365,9 @@ void OmModChan::setLibraryDevmod(bool enable)
 
   // refresh library content
   this->reloadModLibrary();
+
+  if(was_monitoring && this->accessesLibrary(OM_ACCESS_DIR_READ))
+    this->_monitor.startMonitor(this->_library_path);
 }
 
 ///
@@ -4354,6 +4377,12 @@ void OmModChan::setLibraryShowhidden(bool enable)
 {
   if(!this->_xml.valid())
     return;
+
+  // Stop the monitor before writing _library_showhidden — the monitor thread
+  // reads it in _monitor_notify_fn without synchronization.
+  const bool was_monitoring = this->_monitor.isMonitoring();
+  if(was_monitoring)
+    this->_monitor.stopMonitor();
 
   this->_library_showhidden = enable;
 
@@ -4367,6 +4396,9 @@ void OmModChan::setLibraryShowhidden(bool enable)
 
   // refresh library content
   this->reloadModLibrary();
+
+  if(was_monitoring && this->accessesLibrary(OM_ACCESS_DIR_READ))
+    this->_monitor.startMonitor(this->_library_path);
 }
 
 ///

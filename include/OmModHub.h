@@ -408,7 +408,7 @@ class OmModHub : public OmModHubBase
     /// \return True if Presets are locked, false otherwise
     ///
     bool lockedPresets() const {
-      return this->_locked_presets;
+      return this->_locked_presets.load();
     }
 
     /// \brief Add Mod Preset to execution queue
@@ -640,7 +640,7 @@ class OmModHub : public OmModHubBase
     OmPModPsetArray       _preset_list;
 
     // threads management
-    bool                  _locked_presets;
+    std::atomic<bool>     _locked_presets;
 
     // Presets executions
 #ifdef _WIN32

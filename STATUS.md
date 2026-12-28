@@ -19,6 +19,7 @@ Reuse OMM's architecture — not a rewrite. Both platforms are required end targ
 - Directory monitoring: POSIX inotify + Win32 `ReadDirectoryChangesW` (both fixed and verified)
 - Async operations: `queueModOps` + `queuePresets` on POSIX (`std::thread`), Win32 unchanged — CI verified both platforms (`81745fc`)
 - Repository networking: `OmConnect` (libcurl) on POSIX — sync/async GET, file download, abort, resume; `OmNetPack::finalizeDownload()` and `supersede()` ported to POSIX — CI verified both platforms (`5bb1bcb`)
+- Thread-safety fixes for live monitor + async operations: stop/restart monitor around `_modpack_list` mutations (`reloadModLibrary`, `setLibraryDevmod`, `setLibraryShowhidden`); `_locked_presets` made atomic; test waits for preset worker completion before `deletePreset`. Verified clean under ASan (30/30) and TSan (10/10, zero warnings) in devcontainer.
 
 ## In progress
 
@@ -33,7 +34,6 @@ Nothing currently in flight.
 - External-change Ask/Keep/Replace policy (requires migration ADR)
 - Snapshot-based Package creation review in GUI
 - Real-library migration/repair tooling
-- Pre-existing race condition in `OmDirNotifyPosix` monitor thread (intermittent segfault in path collision detection, confirmed on base commit `861d4e5`)
 
 ## Key docs
 

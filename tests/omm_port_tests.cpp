@@ -2066,6 +2066,16 @@ void testConcreteHubRoundtrip()
     expect(gotResultCode == OM_RESULT_OK, "OMM concrete hub queuePresets returned non-OK result");
   }
 
+  // The result callback fires from inside _psexec_run_fn before the worker
+  // calls ModPset->unlock() and _psexec_end_fn. Wait for the worker to fully
+  // finish (lockedPresets becomes false in _psexec_end_fn) before deleting.
+  {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while(hub.lockedPresets() && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    expect(!hub.lockedPresets(), "OMM concrete hub presets still locked after queuePresets completed");
+  }
+
   hub.deletePreset(hub.presetCount() - 1);
 
   hub.close();
